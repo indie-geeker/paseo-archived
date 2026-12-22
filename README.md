@@ -15,6 +15,18 @@ Paseo's built-in archive features focus on soft-archiving workspaces and viewing
 
 Archive Vault bridges these gaps with a cross-platform React Native UI and a safe, daemon-side cleanup engine.
 
+## Screenshots
+
+### Empty & Quiet Workspaces
+![Empty and quiet workspaces](assets/screenshot-empty-en.png)
+
+### Cross-Project Sessions & Dry-Run Confirmation
+![Archived sessions browser](assets/screenshot-sessions-en.png)
+![Dry-run cleanup confirmation](assets/screenshot-confirm-en.png)
+
+### Paseo Disk Breakdown, SQLite VACUUM & Orphan Files
+![Paseo disk breakdown and orphan cleanup](assets/screenshot-disk-en.png)
+
 ## Features
 
 - **Empty & Inactive Workspaces**

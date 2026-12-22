@@ -27,57 +27,59 @@ export type BadgeTone = "muted" | "accent" | "success" | "warning" | "danger";
 export function PillBadge({
   label,
   tone = "muted",
+  dot = false,
   theme,
 }: {
   label: string;
   tone?: BadgeTone;
+  dot?: boolean;
   theme: PluginTheme;
 }) {
-  const colorMap: Record<BadgeTone, { bg: string; fg: string; border: string }> = {
-    muted: {
-      bg: theme.colors.surface2,
-      fg: theme.colors.foregroundMuted,
-      border: theme.colors.border,
-    },
-    accent: {
-      bg: theme.colors.surface2,
-      fg: theme.colors.accent,
-      border: theme.colors.accent,
-    },
-    success: {
-      bg: theme.colors.surface2,
-      fg: theme.colors.statusSuccess,
-      border: theme.colors.statusSuccess,
-    },
-    warning: {
-      bg: theme.colors.surface2,
-      fg: theme.colors.statusWarning,
-      border: theme.colors.statusWarning,
-    },
-    danger: {
-      bg: theme.colors.surface2,
-      fg: theme.colors.statusDanger,
-      border: theme.colors.statusDanger,
-    },
-  };
-  const palette = colorMap[tone];
+  const dotColor =
+    tone === "accent"
+      ? theme.colors.accent
+      : tone === "success"
+        ? theme.colors.statusSuccess
+        : tone === "warning"
+          ? theme.colors.statusWarning
+          : tone === "danger"
+            ? theme.colors.statusDanger
+            : theme.colors.foregroundMuted;
+
+  const textColor =
+    tone === "muted"
+      ? theme.colors.foregroundMuted
+      : tone === "accent"
+        ? theme.colors.accent
+        : dotColor;
 
   return (
     <View
       style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 5,
         paddingHorizontal: 7,
         paddingVertical: 2,
-        borderRadius: 6,
-        borderWidth: 1,
-        borderColor: palette.border,
-        backgroundColor: palette.bg,
+        borderRadius: 999,
+        backgroundColor: theme.colors.surface2,
       }}
     >
+      {dot ? (
+        <View
+          style={{
+            width: 6,
+            height: 6,
+            borderRadius: 3,
+            backgroundColor: dotColor,
+          }}
+        />
+      ) : null}
       <Text
         style={{
-          color: palette.fg,
+          color: textColor,
           fontSize: Math.max(10, (theme.fontSize?.sm ?? 12) - 1),
-          fontWeight: "600",
+          fontWeight: "500",
         }}
         numberOfLines={1}
       >
@@ -98,7 +100,7 @@ export function ActionButton({
 }: {
   label: string;
   icon?: string;
-  variant?: "primary" | "secondary" | "danger" | "ghost";
+  variant?: "primary" | "secondary" | "danger" | "danger-solid" | "ghost";
   disabled?: boolean;
   compact?: boolean;
   onPress: () => void;
@@ -107,19 +109,25 @@ export function ActionButton({
   const bg =
     variant === "primary"
       ? theme.colors.accent
-      : variant === "danger"
+      : variant === "danger-solid"
         ? theme.colors.statusDanger
         : variant === "ghost"
           ? "transparent"
           : theme.colors.surface2;
+
   const fg =
-    variant === "primary" || variant === "danger"
+    variant === "primary" || variant === "danger-solid"
       ? theme.colors.accentForeground
-      : theme.colors.foreground;
+      : variant === "danger"
+        ? theme.colors.statusDanger
+        : variant === "ghost"
+          ? theme.colors.foregroundMuted
+          : theme.colors.foreground;
+
   const borderColor =
     variant === "primary"
       ? theme.colors.accent
-      : variant === "danger"
+      : variant === "danger-solid"
         ? theme.colors.statusDanger
         : variant === "ghost"
           ? "transparent"
@@ -134,14 +142,14 @@ export function ActionButton({
       style={({ pressed }) => ({
         flexDirection: "row",
         alignItems: "center",
-        gap: 6,
-        paddingHorizontal: compact ? 8 : 12,
+        gap: 5,
+        paddingHorizontal: compact ? 9 : 12,
         paddingVertical: compact ? 5 : 7,
-        borderRadius: 8,
+        borderRadius: 7,
         borderWidth: 1,
         borderColor,
         backgroundColor: bg,
-        opacity: disabled ? 0.45 : pressed ? 0.8 : 1,
+        opacity: disabled ? 0.4 : pressed ? 0.72 : 1,
       })}
     >
       {icon ? <Icon name={icon} size={compact ? 13 : 14} color={fg} /> : null}
@@ -149,7 +157,7 @@ export function ActionButton({
         style={{
           color: fg,
           fontSize: compact ? (theme.fontSize?.sm ?? 12) : (theme.fontSize?.base ?? 13),
-          fontWeight: "600",
+          fontWeight: "500",
         }}
         numberOfLines={1}
       >
@@ -159,13 +167,52 @@ export function ActionButton({
   );
 }
 
+export function IconButton({
+  icon,
+  label,
+  tone = "muted",
+  disabled = false,
+  onPress,
+  theme,
+}: {
+  icon: string;
+  label: string;
+  tone?: "muted" | "danger";
+  disabled?: boolean;
+  onPress: () => void;
+  theme: PluginTheme;
+}) {
+  const color = tone === "danger" ? theme.colors.statusDanger : theme.colors.foregroundMuted;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => ({
+        width: 28,
+        height: 28,
+        borderRadius: 6,
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: pressed ? theme.colors.surface2 : "transparent",
+        opacity: disabled ? 0.35 : pressed ? 0.85 : 1,
+      })}
+    >
+      <Icon name={icon} size={14} color={color} />
+    </Pressable>
+  );
+}
+
 export function FilterChip({
   label,
+  count,
   active,
   onPress,
   theme,
 }: {
   label: string;
+  count?: number;
   active: boolean;
   onPress: () => void;
   theme: PluginTheme;
@@ -175,18 +222,21 @@ export function FilterChip({
       accessibilityRole="button"
       onPress={onPress}
       style={({ pressed }) => ({
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 5,
         paddingHorizontal: 10,
         paddingVertical: 5,
         borderRadius: 999,
         borderWidth: 1,
         borderColor: active ? theme.colors.accent : theme.colors.border,
-        backgroundColor: active ? theme.colors.accent : theme.colors.surface1,
-        opacity: pressed ? 0.8 : 1,
+        backgroundColor: active ? theme.colors.surface2 : "transparent",
+        opacity: pressed ? 0.75 : 1,
       })}
     >
       <Text
         style={{
-          color: active ? theme.colors.accentForeground : theme.colors.foreground,
+          color: active ? theme.colors.accent : theme.colors.foregroundMuted,
           fontSize: theme.fontSize?.sm ?? 12,
           fontWeight: active ? "600" : "500",
         }}
@@ -194,7 +244,75 @@ export function FilterChip({
       >
         {label}
       </Text>
+      {count !== undefined ? (
+        <Text
+          style={{
+            color: active ? theme.colors.accent : theme.colors.foregroundMuted,
+            fontSize: Math.max(10, (theme.fontSize?.sm ?? 12) - 1),
+            opacity: active ? 0.9 : 0.7,
+          }}
+        >
+          {count}
+        </Text>
+      ) : null}
     </Pressable>
+  );
+}
+
+export function SegmentedControl<T extends string>({
+  options,
+  value,
+  onChange,
+  theme,
+}: {
+  options: readonly { value: T; label: string }[];
+  value: T;
+  onChange: (value: T) => void;
+  theme: PluginTheme;
+}) {
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        padding: 3,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+        backgroundColor: theme.colors.surface1,
+        gap: 2,
+      }}
+    >
+      {options.map((opt) => {
+        const active = opt.value === value;
+        return (
+          <Pressable
+            key={opt.value}
+            accessibilityRole="button"
+            accessibilityState={{ selected: active }}
+            onPress={() => onChange(opt.value)}
+            style={({ pressed }) => ({
+              paddingHorizontal: 10,
+              paddingVertical: 4,
+              borderRadius: 6,
+              backgroundColor: active ? theme.colors.surface2 : "transparent",
+              opacity: pressed ? 0.8 : 1,
+            })}
+          >
+            <Text
+              style={{
+                color: active ? theme.colors.foreground : theme.colors.foregroundMuted,
+                fontSize: theme.fontSize?.sm ?? 12,
+                fontWeight: active ? "600" : "500",
+              }}
+              numberOfLines={1}
+            >
+              {opt.label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
   );
 }
 
@@ -216,23 +334,23 @@ export function Checkbox({
       disabled={disabled}
       onPress={onToggle}
       style={{
-        width: 18,
-        height: 18,
-        borderRadius: 5,
+        width: 17,
+        height: 17,
+        borderRadius: 4,
         borderWidth: 1.5,
         borderColor: checked ? theme.colors.accent : theme.colors.border,
-        backgroundColor: checked ? theme.colors.accent : theme.colors.surface0,
+        backgroundColor: checked ? theme.colors.accent : "transparent",
         alignItems: "center",
         justifyContent: "center",
         opacity: disabled ? 0.35 : 1,
       }}
     >
-      {checked ? <Icon name="Check" size={12} color={theme.colors.accentForeground} /> : null}
+      {checked ? <Icon name="Check" size={11} color={theme.colors.accentForeground} /> : null}
     </Pressable>
   );
 }
 
-export function KpiCard({
+export function NavSummaryCard({
   label,
   value,
   sublabel,
@@ -248,70 +366,89 @@ export function KpiCard({
   sublabel?: string;
   icon: string;
   tone?: BadgeTone;
-  active?: boolean;
+  active: boolean;
   onPress: () => void;
   theme: PluginTheme;
   compact: boolean;
 }) {
-  const accentColor =
-    tone === "warning"
+  const iconColor = active
+    ? theme.colors.accent
+    : tone === "warning"
       ? theme.colors.statusWarning
       : tone === "danger"
         ? theme.colors.statusDanger
         : tone === "success"
           ? theme.colors.statusSuccess
-          : theme.colors.accent;
+          : theme.colors.foregroundMuted;
 
   return (
     <Pressable
-      accessibilityRole="button"
+      accessibilityRole="tab"
+      accessibilityState={{ selected: active }}
       onPress={onPress}
       style={({ pressed }) => ({
         flex: compact ? undefined : 1,
         minWidth: compact ? "47%" : 150,
-        padding: 12,
         borderRadius: 10,
         borderWidth: 1,
         borderColor: active ? theme.colors.accent : theme.colors.border,
-        backgroundColor: theme.colors.surface1,
-        gap: 4,
+        backgroundColor: active ? theme.colors.surface2 : theme.colors.surface1,
+        overflow: "hidden",
         opacity: pressed ? 0.85 : 1,
       })}
     >
-      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+      <View style={{ paddingHorizontal: 14, paddingVertical: 11, gap: 4 }}>
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 6,
+          }}
+        >
+          <Text
+            style={{
+              color: active ? theme.colors.foreground : theme.colors.foregroundMuted,
+              fontSize: theme.fontSize?.sm ?? 12,
+              fontWeight: active ? "600" : "500",
+            }}
+            numberOfLines={1}
+          >
+            {label}
+          </Text>
+          <Icon name={icon} size={14} color={iconColor} />
+        </View>
+
         <Text
           style={{
-            color: theme.colors.foregroundMuted,
-            fontSize: theme.fontSize?.sm ?? 12,
-            fontWeight: "500",
+            color: theme.colors.foreground,
+            fontSize: theme.fontSize?.xl ?? 20,
+            fontWeight: "700",
           }}
           numberOfLines={1}
         >
-          {label}
+          {value}
         </Text>
-        <Icon name={icon} size={15} color={accentColor} />
+
+        {sublabel ? (
+          <Text
+            style={{
+              color: theme.colors.foregroundMuted,
+              fontSize: Math.max(10, (theme.fontSize?.sm ?? 12) - 1),
+            }}
+            numberOfLines={1}
+          >
+            {sublabel}
+          </Text>
+        ) : null}
       </View>
-      <Text
+
+      <View
         style={{
-          color: theme.colors.foreground,
-          fontSize: theme.fontSize?.xl ?? 20,
-          fontWeight: "700",
+          height: 2,
+          backgroundColor: active ? theme.colors.accent : "transparent",
         }}
-        numberOfLines={1}
-      >
-        {value}
-      </Text>
-      {sublabel ? (
-        <Text
-          style={{
-            color: theme.colors.foregroundMuted,
-            fontSize: Math.max(10, (theme.fontSize?.sm ?? 12) - 1),
-          }}
-          numberOfLines={1}
-        >
-          {sublabel}
-        </Text>
-      ) : null}
+      />
     </Pressable>
   );
 }
@@ -389,8 +526,7 @@ export function ConfirmCleanupModal({
     ...(data?.workspacesToArchive ?? []),
     ...(archiveOrphanedParents ? (data?.orphanedParentWorkspaces ?? []) : []),
   ];
-  const hasWorkspaceWarnings =
-    effectiveWorkspacesToArchive.some((w) => w.warnings.length > 0);
+  const hasWorkspaceWarnings = effectiveWorkspacesToArchive.some((w) => w.warnings.length > 0);
   const nothingToDo =
     Boolean(data) &&
     data!.deletableAgents.length === 0 &&
@@ -424,7 +560,7 @@ export function ConfirmCleanupModal({
                 <Text
                   style={{
                     color: theme.colors.foreground,
-                    fontSize: theme.fontSize?.base ?? 14,
+                    fontSize: theme.fontSize?.sm ?? 13,
                     fontWeight: "600",
                   }}
                 >
@@ -436,11 +572,12 @@ export function ConfirmCleanupModal({
                     borderWidth: 1,
                     borderColor: theme.colors.border,
                     backgroundColor: theme.colors.surface1,
-                    padding: 10,
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
                     gap: 8,
                   }}
                 >
-                  {data.deletableAgents.slice(0, 12).map((agent) => (
+                  {data.deletableAgents.slice(0, 10).map((agent) => (
                     <View key={agent.id} style={{ gap: 2 }}>
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                         <ProviderIcon provider={agent.provider} size={14} />
@@ -448,7 +585,7 @@ export function ConfirmCleanupModal({
                           style={{
                             color: theme.colors.foreground,
                             fontSize: theme.fontSize?.sm ?? 12,
-                            fontWeight: "600",
+                            fontWeight: "500",
                             flex: 1,
                           }}
                           numberOfLines={1}
@@ -468,6 +605,7 @@ export function ConfirmCleanupModal({
                         style={{
                           color: theme.colors.foregroundMuted,
                           fontSize: Math.max(10, (theme.fontSize?.sm ?? 12) - 1),
+                          paddingLeft: 20,
                         }}
                         numberOfLines={1}
                       >
@@ -475,14 +613,14 @@ export function ConfirmCleanupModal({
                       </Text>
                     </View>
                   ))}
-                  {data.deletableAgents.length > 12 ? (
+                  {data.deletableAgents.length > 10 ? (
                     <Text
                       style={{
                         color: theme.colors.foregroundMuted,
                         fontSize: theme.fontSize?.sm ?? 12,
                       }}
                     >
-                      +{data.deletableAgents.length - 12} more...
+                      {t("moreCount", { count: data.deletableAgents.length - 10 })}
                     </Text>
                   ) : null}
                 </View>
@@ -494,7 +632,7 @@ export function ConfirmCleanupModal({
                 <Text
                   style={{
                     color: theme.colors.foreground,
-                    fontSize: theme.fontSize?.base ?? 14,
+                    fontSize: theme.fontSize?.sm ?? 13,
                     fontWeight: "600",
                   }}
                 >
@@ -506,7 +644,8 @@ export function ConfirmCleanupModal({
                     borderWidth: 1,
                     borderColor: theme.colors.border,
                     backgroundColor: theme.colors.surface1,
-                    padding: 10,
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
                     gap: 6,
                   }}
                 >
@@ -516,11 +655,11 @@ export function ConfirmCleanupModal({
                         style={{
                           color: theme.colors.foreground,
                           fontSize: theme.fontSize?.sm ?? 12,
-                          fontWeight: "600",
+                          fontWeight: "500",
                         }}
                         numberOfLines={1}
                       >
-                        {ws.title} ({ws.workspaceId})
+                        {ws.title}
                       </Text>
                       {ws.warnings.map((w, idx) => (
                         <Text
@@ -544,7 +683,7 @@ export function ConfirmCleanupModal({
                 style={{
                   borderRadius: 8,
                   borderWidth: 1,
-                  borderColor: theme.colors.accent,
+                  borderColor: theme.colors.border,
                   backgroundColor: theme.colors.surface1,
                   padding: 12,
                   gap: 8,
@@ -565,7 +704,7 @@ export function ConfirmCleanupModal({
                     style={{
                       color: theme.colors.foreground,
                       fontSize: theme.fontSize?.sm ?? 12,
-                      fontWeight: "600",
+                      fontWeight: "500",
                       flex: 1,
                     }}
                   >
@@ -575,7 +714,7 @@ export function ConfirmCleanupModal({
                   </Text>
                 </Pressable>
                 {archiveOrphanedParents ? (
-                  <View style={{ gap: 4, paddingLeft: 26 }}>
+                  <View style={{ gap: 3, paddingLeft: 25 }}>
                     {data.orphanedParentWorkspaces.map((ws) => (
                       <Text
                         key={ws.workspaceId}
@@ -585,7 +724,7 @@ export function ConfirmCleanupModal({
                         }}
                         numberOfLines={1}
                       >
-                        • {ws.title} ({ws.workspaceId})
+                        • {ws.title}
                       </Text>
                     ))}
                   </View>
@@ -608,7 +747,7 @@ export function ConfirmCleanupModal({
                   style={{
                     borderRadius: 8,
                     borderWidth: 1,
-                    borderColor: theme.colors.statusWarning,
+                    borderColor: theme.colors.border,
                     backgroundColor: theme.colors.surface1,
                     padding: 10,
                     gap: 4,
@@ -629,7 +768,6 @@ export function ConfirmCleanupModal({
               </View>
             ) : null}
 
-            {/* Optional Provider local session files cleanup */}
             {data.deletableAgents.length > 0 ? (
               <View
                 style={{
@@ -644,11 +782,13 @@ export function ConfirmCleanupModal({
                 <Pressable
                   accessibilityRole="checkbox"
                   accessibilityState={{ checked: includeProviderFiles }}
-                  onPress={() => setIncludeProviderFiles((v) => !v)}
+                  onPress={() => {
+                    if (hasAnyProviderFiles) setIncludeProviderFiles((v) => !v);
+                  }}
                   style={{ flexDirection: "row", alignItems: "center", gap: 8 }}
                 >
                   <Checkbox
-                    checked={includeProviderFiles}
+                    checked={includeProviderFiles && hasAnyProviderFiles}
                     disabled={!hasAnyProviderFiles}
                     onToggle={() => setIncludeProviderFiles((v) => !v)}
                     theme={theme}
@@ -659,7 +799,7 @@ export function ConfirmCleanupModal({
                         ? theme.colors.foreground
                         : theme.colors.foregroundMuted,
                       fontSize: theme.fontSize?.sm ?? 12,
-                      fontWeight: "600",
+                      fontWeight: "500",
                       flex: 1,
                     }}
                   >
@@ -672,13 +812,14 @@ export function ConfirmCleanupModal({
                     style={{
                       color: theme.colors.foregroundMuted,
                       fontSize: Math.max(10, (theme.fontSize?.sm ?? 12) - 1),
+                      paddingLeft: 25,
                     }}
                   >
                     {t("confirmProviderNone")}
                   </Text>
                 ) : includeProviderFiles ? (
-                  <View style={{ gap: 8 }}>
-                    {data.providerPaths.slice(0, 8).map((pf) => (
+                  <View style={{ gap: 8, paddingLeft: 25 }}>
+                    {data.providerPaths.slice(0, 6).map((pf) => (
                       <View
                         key={pf.path}
                         style={{ flexDirection: "row", alignItems: "center", gap: 6 }}
@@ -717,7 +858,7 @@ export function ConfirmCleanupModal({
                       >
                         {t("confirmDeleteModeLabel")}
                       </Text>
-                      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                         <FilterChip
                           label={t("modeTrash")}
                           active={deleteMode === "trash"}
@@ -753,7 +894,7 @@ export function ConfirmCleanupModal({
                   style={{
                     color: theme.colors.statusWarning,
                     fontSize: theme.fontSize?.sm ?? 12,
-                    fontWeight: "600",
+                    fontWeight: "500",
                   }}
                 >
                   {t("forceArchiveLabel")}
@@ -773,7 +914,7 @@ export function ConfirmCleanupModal({
               })}
             </Text>
 
-            <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 10 }}>
+            <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, paddingTop: 4 }}>
               <ActionButton
                 label={t("cancel")}
                 variant="secondary"
@@ -784,7 +925,7 @@ export function ConfirmCleanupModal({
               <ActionButton
                 label={executing ? t("confirmExecuting") : t("confirmExecute")}
                 icon="Trash2"
-                variant="danger"
+                variant="danger-solid"
                 disabled={executing || nothingToDo}
                 onPress={() => {
                   if (!request) return;
@@ -806,6 +947,52 @@ export function ConfirmCleanupModal({
   );
 }
 
+function MetadataRow({
+  label,
+  value,
+  theme,
+  last = false,
+}: {
+  label: string;
+  value: string;
+  theme: PluginTheme;
+  last?: boolean;
+}) {
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        justifyContent: "space-between",
+        alignItems: "center",
+        gap: 12,
+        paddingVertical: 8,
+        borderBottomWidth: last ? 0 : 1,
+        borderBottomColor: theme.colors.border,
+      }}
+    >
+      <Text
+        style={{
+          color: theme.colors.foregroundMuted,
+          fontSize: theme.fontSize?.sm ?? 12,
+        }}
+      >
+        {label}
+      </Text>
+      <Text
+        style={{
+          flex: 1,
+          textAlign: "right",
+          color: theme.colors.foreground,
+          fontSize: theme.fontSize?.sm ?? 12,
+        }}
+        numberOfLines={1}
+      >
+        {value}
+      </Text>
+    </View>
+  );
+}
+
 export function AgentPreviewModal({
   agent,
   onClose,
@@ -821,6 +1008,12 @@ export function AgentPreviewModal({
   const toast = useToast();
   const previewRpc = useRpc(getAgentPreviewRpc);
   const [subTab, setSubTab] = useState<"chat" | "files">("chat");
+
+  useEffect(() => {
+    if (agent) {
+      setSubTab("chat");
+    }
+  }, [agent?.id]);
 
   const samplesQuery = useQuery({
     queryKey: ["vault-agent-samples", agent?.id ?? ""],
@@ -851,24 +1044,20 @@ export function AgentPreviewModal({
                 gap: 8,
               }}
             >
-              <View style={{ flexDirection: "row", gap: 8 }}>
-                <FilterChip
-                  label={t("previewTabChat")}
-                  active={subTab === "chat"}
-                  onPress={() => setSubTab("chat")}
-                  theme={theme}
-                />
-                <FilterChip
-                  label={t("previewTabFiles")}
-                  active={subTab === "files"}
-                  onPress={() => setSubTab("files")}
-                  theme={theme}
-                />
-              </View>
-              <View style={{ flexDirection: "row", gap: 8 }}>
+              <SegmentedControl
+                value={subTab}
+                onChange={setSubTab}
+                options={[
+                  { value: "chat", label: t("previewTabChat") },
+                  { value: "files", label: t("previewTabFiles") },
+                ]}
+                theme={theme}
+              />
+              <View style={{ flexDirection: "row", gap: 6 }}>
                 <ActionButton
                   label={t("copyId")}
                   icon="Copy"
+                  variant="ghost"
                   compact
                   onPress={() => {
                     void copyText(agent.id).then(() => toast.show(t("copied")));
@@ -953,50 +1142,59 @@ export function AgentPreviewModal({
               )
             ) : (
               <ScrollView style={{ flex: 1 }}>
-                <View style={{ gap: 10 }}>
+                <View style={{ gap: 12 }}>
                   <View
                     style={{
-                      padding: 12,
-                      borderRadius: 8,
+                      paddingHorizontal: 14,
+                      paddingVertical: 4,
+                      borderRadius: 10,
                       borderWidth: 1,
                       borderColor: theme.colors.border,
                       backgroundColor: theme.colors.surface1,
-                      gap: 6,
                     }}
                   >
-                    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                      Agent ID: {agent.id}
-                    </Text>
-                    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                      Workspace: {agent.workspaceName ?? "—"} ({agent.workspaceId ?? "—"})
-                    </Text>
-                    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                      Provider / Model: {agent.provider}
-                      {agent.model ? ` / ${agent.model}` : ""}
-                    </Text>
-                    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                      Status: {agent.status} {agent.isArchived ? "(Archived)" : ""}
-                    </Text>
-                    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                      Last activity: {formatRelativeTime(agent.lastActivityAt, locale)}
-                    </Text>
-                    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                      JSON: {shortenHomePath(agent.jsonPath)} ({formatBytes(agent.jsonSizeBytes)})
-                    </Text>
-                    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                      SQLite timeline: {agent.timelineRows} rows (~
-                      {formatBytes(agent.timelineEstimatedBytes)})
-                    </Text>
+                    <MetadataRow label={t("metaAgentId")} value={agent.id} theme={theme} />
+                    <MetadataRow
+                      label={t("metaWorkspace")}
+                      value={`${agent.workspaceName ?? "—"} (${agent.workspaceId ?? "—"})`}
+                      theme={theme}
+                    />
+                    <MetadataRow
+                      label={t("metaProvider")}
+                      value={`${agent.provider}${agent.model ? ` / ${agent.model}` : ""}`}
+                      theme={theme}
+                    />
+                    <MetadataRow
+                      label={t("metaStatus")}
+                      value={`${agent.status}${agent.isArchived ? ` (${t("badgeArchived")})` : ""}`}
+                      theme={theme}
+                    />
+                    <MetadataRow
+                      label={t("metaLastActivity")}
+                      value={formatRelativeTime(agent.lastActivityAt, locale)}
+                      theme={theme}
+                    />
+                    <MetadataRow
+                      label={t("metaJson")}
+                      value={`${shortenHomePath(agent.jsonPath)} (${formatBytes(agent.jsonSizeBytes)})`}
+                      theme={theme}
+                    />
+                    <MetadataRow
+                      label={t("metaTimeline")}
+                      value={`${t("rowsLabel", { count: agent.timelineRows })} (~${formatBytes(agent.timelineEstimatedBytes)})`}
+                      theme={theme}
+                      last
+                    />
                   </View>
 
                   <View
                     style={{
-                      padding: 12,
-                      borderRadius: 8,
+                      padding: 14,
+                      borderRadius: 10,
                       borderWidth: 1,
                       borderColor: theme.colors.border,
                       backgroundColor: theme.colors.surface1,
-                      gap: 6,
+                      gap: 8,
                     }}
                   >
                     <Text
@@ -1006,20 +1204,47 @@ export function AgentPreviewModal({
                         fontWeight: "600",
                       }}
                     >
-                      Provider Local Files ({agent.providerFiles.length})
+                      {t("providerLocalFilesTitle", { count: agent.providerFiles.length })}
                     </Text>
                     {agent.providerFiles.length === 0 ? (
-                      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                      <Text
+                        style={{
+                          color: theme.colors.foregroundMuted,
+                          fontSize: theme.fontSize?.sm ?? 12,
+                        }}
+                      >
                         {t("confirmProviderNone")}
                       </Text>
                     ) : (
                       agent.providerFiles.map((pf) => (
-                        <Text
+                        <View
                           key={pf.path}
-                          style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 8,
+                          }}
                         >
-                          • {shortenHomePath(pf.path)} ({formatBytes(pf.sizeBytes)})
-                        </Text>
+                          <Text
+                            style={{
+                              flex: 1,
+                              color: theme.colors.foregroundMuted,
+                              fontSize: theme.fontSize?.sm ?? 12,
+                            }}
+                            numberOfLines={1}
+                          >
+                            {shortenHomePath(pf.path)}
+                          </Text>
+                          <Text
+                            style={{
+                              color: theme.colors.foregroundMuted,
+                              fontSize: Math.max(10, (theme.fontSize?.sm ?? 12) - 1),
+                            }}
+                          >
+                            {formatBytes(pf.sizeBytes)}
+                          </Text>
+                        </View>
                       ))
                     )}
                   </View>

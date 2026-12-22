@@ -2,13 +2,23 @@
   "id": "paseo-archived",
   "name": "Archive Vault",
   "description": "Visual manager for empty workspaces, archived sessions, and Paseo disk cleanup.",
+  "media": [
+    "assets/screenshot-empty-en.png",
+    "assets/screenshot-sessions-en.png",
+    "assets/screenshot-confirm-en.png",
+    "assets/screenshot-disk-en.png"
+  ],
   "translations": {
     "zh-CN": {
       "name": "会话归档管家",
-      "description": "可视化管理空壳工作区、已归档会话与 Paseo 磁盘残留，与原生归档形成互补。"
+      "description": "可视化管理空壳工作区、已归档会话与 Paseo 磁盘残留，与原生归档形成互补。",
+      "media": [
+        "assets/screenshot-empty-zh-CN.png",
+        "assets/screenshot-sessions-zh-CN.png",
+        "assets/screenshot-disk-zh-CN.png"
+      ]
     }
   },
-  "media": [],
   "requirements": {
     "paseo": ">=0.22.2"
   }

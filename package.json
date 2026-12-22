@@ -1,6 +1,6 @@
 {
   "name": "paseo-archived",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Visual manager for empty workspaces, archived sessions, and Paseo disk cleanup.",
   "license": "MIT",
   "author": "indie-geeker",
@@ -27,6 +27,7 @@
     "paseo-plugin.json",
     "OVERVIEW.md",
     "OVERVIEW.*.md",
+    "assets/",
     "index.client.ts",
     "index.client.tsx",
     "index.server.ts",

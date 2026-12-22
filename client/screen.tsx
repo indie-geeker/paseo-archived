@@ -26,7 +26,7 @@ import {
   type AgentRecord,
   type WorkspaceRecord,
 } from "../shared/contracts";
-import { formatBytes, formatRelativeTime, shortenHomePath } from "../shared/format";
+import { formatBytes, formatRelativeTime } from "../shared/format";
 import {
   ActionButton,
   AgentPreviewModal,
@@ -34,14 +34,19 @@ import {
   ConfirmCleanupModal,
   type ConfirmCleanupRequest,
   FilterChip,
-  KpiCard,
+  IconButton,
+  NavSummaryCard,
   PillBadge,
+  SegmentedControl,
 } from "./components";
 import { messages } from "./i18n";
 
 type VaultTab = "empty" | "agents" | "archived_workspaces" | "disk";
 type AgentStatusFilter = "archived" | "closed" | "all";
 type AgentSortKey = "recent" | "size" | "rows";
+
+const INITIAL_SESSIONS_PER_WS = 2;
+const INITIAL_ORPHAN_ROWS = 40;
 
 function parseInitialTab(tab?: string): VaultTab {
   if (tab === "agents" || tab === "archived_workspaces" || tab === "disk" || tab === "empty") {
@@ -80,6 +85,8 @@ export function ArchiveVaultScreen({
   const [sortBy, setSortBy] = useState<AgentSortKey>("recent");
   const [selectedAgentIds, setSelectedAgentIds] = useState<Set<string>>(() => new Set());
   const [selectedOrphanPaths, setSelectedOrphanPaths] = useState<Set<string>>(() => new Set());
+  const [expandedWorkspaces, setExpandedWorkspaces] = useState<Set<string>>(() => new Set());
+  const [showAllOrphans, setShowAllOrphans] = useState(false);
   const [confirmRequest, setConfirmRequest] = useState<ConfirmCleanupRequest | null>(null);
   const [previewAgent, setPreviewAgent] = useState<AgentRecord | null>(null);
 
@@ -187,6 +194,56 @@ export function ArchiveVaultScreen({
     if (!queryLower) return true;
     return parts.some((p) => (p ?? "").toLowerCase().includes(queryLower));
   };
+
+  // Compute only the projects relevant to the currently active tab so we never show a wall of empty chips
+  const relevantProjects = useMemo(() => {
+    if (!snapshot) return [];
+    const counts = new Map<string, number>();
+
+    if (activeTab === "empty") {
+      for (const w of snapshot.workspaces) {
+        if ((w.isEmpty || w.isQuiet) && w.projectId) {
+          counts.set(w.projectId, (counts.get(w.projectId) ?? 0) + 1);
+        }
+      }
+    } else if (activeTab === "archived_workspaces") {
+      for (const w of snapshot.workspaces) {
+        if (w.isArchived && w.projectId) {
+          counts.set(w.projectId, (counts.get(w.projectId) ?? 0) + 1);
+        }
+      }
+    } else if (activeTab === "agents") {
+      for (const a of snapshot.agents) {
+        if (statusFilter === "archived" && !a.isArchived) continue;
+        if (statusFilter === "closed" && (a.isArchived || a.status !== "closed")) continue;
+        if (a.projectId) {
+          counts.set(a.projectId, (counts.get(a.projectId) ?? 0) + 1);
+        }
+      }
+    }
+
+    return snapshot.projects
+      .filter((p) => counts.has(p.id) || p.id === selectedProjectId)
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        count: counts.get(p.id) ?? 0,
+      }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  }, [snapshot, activeTab, statusFilter, selectedProjectId]);
+
+  const relevantProviders = useMemo(() => {
+    if (!snapshot || activeTab !== "agents") return [];
+    const counts = new Map<string, number>();
+    for (const a of snapshot.agents) {
+      if (statusFilter === "archived" && !a.isArchived) continue;
+      if (statusFilter === "closed" && (a.isArchived || a.status !== "closed")) continue;
+      counts.set(a.provider, (counts.get(a.provider) ?? 0) + 1);
+    }
+    return snapshot.providers
+      .filter((p) => counts.has(p) || p === selectedProvider)
+      .map((p) => ({ id: p, count: counts.get(p) ?? 0 }));
+  }, [snapshot, activeTab, statusFilter, selectedProvider]);
 
   const emptyWorkspaces = useMemo(() => {
     if (!snapshot) return [];
@@ -298,37 +355,85 @@ export function ArchiveVaultScreen({
     });
   };
 
+  const toggleWorkspaceExpanded = (workspaceId: string) => {
+    setExpandedWorkspaces((prev) => {
+      const next = new Set(prev);
+      if (next.has(workspaceId)) next.delete(workspaceId);
+      else next.add(workspaceId);
+      return next;
+    });
+  };
+
+  const getAgentStatusBadge = (agent: AgentRecord) => {
+    if (agent.isRunning) {
+      return { label: t("badgeRunning"), tone: "success" as const };
+    }
+    if (agent.isArchived) {
+      return { label: t("badgeArchived"), tone: "warning" as const };
+    }
+    if (agent.status === "idle") {
+      return { label: t("badgeIdle"), tone: "muted" as const };
+    }
+    return { label: t("badgeClosed"), tone: "muted" as const };
+  };
+
   const renderWorkspaceCard = (ws: WorkspaceRecord, mode: "empty" | "quiet" | "archived") => {
     const deletableAgentsInWs = ws.agents.filter((a) => !a.isRunning);
     const archivedAgentsInWs = ws.agents.filter((a) => a.isArchived);
+    const isExpanded = expandedWorkspaces.has(ws.workspaceId);
+    const visibleAgents = isExpanded ? ws.agents : ws.agents.slice(0, INITIAL_SESSIONS_PER_WS);
+    const hiddenAgentCount = Math.max(0, ws.agents.length - visibleAgents.length);
+
+    const metaParts: string[] = [];
+    if (ws.projectName) metaParts.push(ws.projectName);
+    if (ws.branch) metaParts.push(ws.branch);
+    metaParts.push(formatRelativeTime(ws.lastActivityAt ?? ws.updatedAt, locale));
+    if (ws.agents.length === 0) {
+      metaParts.push(t("noAgentsInside"));
+    } else {
+      metaParts.push(t("paseoSizeLabel", { size: formatBytes(ws.estimatedBytes) }));
+    }
+    if (ws.providerTotalBytes > 0) {
+      metaParts.push(t("providerFilesLabel", { size: formatBytes(ws.providerTotalBytes) }));
+    }
 
     return (
       <View
         key={ws.workspaceId}
         style={{
-          borderRadius: 10,
+          borderRadius: 12,
           borderWidth: 1,
           borderColor: theme.colors.border,
           backgroundColor: theme.colors.surface1,
-          padding: layout.compact ? 12 : 14,
-          gap: 10,
+          overflow: "hidden",
         }}
       >
+        {/* Workspace Header */}
         <View
           style={{
             flexDirection: layout.compact ? "column" : "row",
             justifyContent: "space-between",
             alignItems: layout.compact ? "flex-start" : "center",
-            gap: 8,
+            paddingHorizontal: layout.compact ? 14 : 16,
+            paddingVertical: 13,
+            gap: 10,
           }}
         >
-          <View style={{ flex: 1, gap: 4 }}>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-              {ws.projectName ? (
-                <PillBadge label={ws.projectName} tone="accent" theme={theme} />
-              ) : null}
+          <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <Text
+                style={{
+                  color: theme.colors.foreground,
+                  fontSize: theme.fontSize?.base ?? 14,
+                  fontWeight: "600",
+                  flexShrink: 1,
+                }}
+                numberOfLines={1}
+              >
+                {ws.title}
+              </Text>
               {mode === "empty" ? (
-                <PillBadge label={t("badgeEmpty")} tone="warning" theme={theme} />
+                <PillBadge label={t("badgeEmpty")} tone="warning" dot theme={theme} />
               ) : mode === "quiet" ? (
                 <PillBadge label={t("badgeQuiet")} tone="muted" theme={theme} />
               ) : (
@@ -337,24 +442,8 @@ export function ArchiveVaultScreen({
               {ws.isPaseoOwnedWorktree ? (
                 <PillBadge label={t("badgeWorktree")} tone="warning" theme={theme} />
               ) : null}
-              <Text
-                style={{
-                  color: theme.colors.foregroundMuted,
-                  fontSize: Math.max(10, (theme.fontSize?.sm ?? 12) - 1),
-                }}
-              >
-                {ws.workspaceId} · {formatRelativeTime(ws.lastActivityAt ?? ws.updatedAt, locale)}
-              </Text>
             </View>
-            <Text
-              style={{
-                color: theme.colors.foreground,
-                fontSize: theme.fontSize?.base ?? 14,
-                fontWeight: "700",
-              }}
-            >
-              {ws.title}
-            </Text>
+
             <Text
               style={{
                 color: theme.colors.foregroundMuted,
@@ -362,30 +451,24 @@ export function ArchiveVaultScreen({
               }}
               numberOfLines={1}
             >
-              {shortenHomePath(ws.cwd)}
-              {ws.branch ? ` (${ws.branch})` : ""} ·{" "}
-              {t("paseoSizeLabel", { size: formatBytes(ws.estimatedBytes) })}
-              {ws.providerTotalBytes > 0
-                ? ` · ${t("providerFilesLabel", { size: formatBytes(ws.providerTotalBytes) })}`
-                : ""}
+              {metaParts.join(" · ")}
             </Text>
           </View>
 
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          {/* Quiet Action Cluster */}
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
             {mode !== "archived" && navigation?.openWorkspace ? (
-              <ActionButton
-                label={t("openWorkspaceBtn")}
+              <IconButton
                 icon="ExternalLink"
-                compact
+                label={t("openWorkspaceBtn")}
                 onPress={() => navigation.openWorkspace({ workspaceId: ws.workspaceId })}
                 theme={theme}
               />
             ) : null}
             {mode !== "archived" && ws.agents.length > 0 ? (
-              <ActionButton
-                label={t("archiveOnlyBtn")}
+              <IconButton
                 icon="Archive"
-                compact
+                label={t("archiveOnlyBtn")}
                 onPress={() => openConfirmFor([], [ws.workspaceId])}
                 theme={theme}
               />
@@ -396,7 +479,7 @@ export function ArchiveVaultScreen({
                   ws.agents.length === 0 ? t("archiveRemoveSidebarBtn") : t("cleanWorkspaceBtn")
                 }
                 icon={ws.agents.length === 0 ? "Archive" : "Trash2"}
-                variant={ws.agents.length === 0 ? "primary" : "danger"}
+                variant={ws.agents.length === 0 ? "secondary" : "danger"}
                 compact
                 onPress={() =>
                   openConfirmFor(
@@ -424,109 +507,132 @@ export function ArchiveVaultScreen({
           </View>
         </View>
 
-        {/* Embedded agents list so dual Workspace vs Agent titles are crystal clear */}
-        <View
-          style={{
-            borderTopWidth: 1,
-            borderTopColor: theme.colors.border,
-            paddingTop: 8,
-            gap: 6,
-          }}
-        >
-          {ws.agents.length === 0 ? (
-            <Text
-              style={{
-                color: theme.colors.foregroundMuted,
-                fontSize: theme.fontSize?.sm ?? 12,
-                fontStyle: "italic",
-              }}
-            >
-              {t("noAgentsInside")}
-            </Text>
-          ) : (
-            ws.agents.map((agent) => (
-              <View
-                key={agent.id}
-                style={{
-                  flexDirection: layout.compact ? "column" : "row",
-                  alignItems: layout.compact ? "flex-start" : "center",
-                  justifyContent: "space-between",
-                  gap: 6,
-                  paddingHorizontal: 10,
-                  paddingVertical: 7,
-                  borderRadius: 8,
-                  backgroundColor: theme.colors.surface2,
-                }}
-              >
-                <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8 }}>
-                  <ProviderIcon provider={agent.provider} size={15} />
-                  <View style={{ flex: 1, gap: 2 }}>
-                    <Text
-                      style={{
-                        color: theme.colors.foreground,
-                        fontSize: theme.fontSize?.sm ?? 12,
-                        fontWeight: "600",
-                      }}
-                      numberOfLines={1}
-                    >
-                      {agent.title}
-                    </Text>
-                    <Text
-                      style={{
-                        color: theme.colors.foregroundMuted,
-                        fontSize: Math.max(10, (theme.fontSize?.sm ?? 12) - 1),
-                      }}
-                      numberOfLines={1}
-                    >
-                      {agent.shortId} · {agent.provider}
-                      {agent.model ? `/${agent.model}` : ""} ·{" "}
-                      {t("rowsLabel", { count: agent.timelineRows })} ·{" "}
-                      {formatBytes(agent.jsonSizeBytes + agent.timelineEstimatedBytes)}
-                      {agent.providerTotalBytes > 0
-                        ? ` · ${t("providerFilesLabel", { size: formatBytes(agent.providerTotalBytes) })}`
-                        : ""}
-                    </Text>
-                  </View>
-                </View>
+        {/* Embedded Sessions List (lightweight, hairline-divided, click row to preview) */}
+        {ws.agents.length > 0 ? (
+          <View
+            style={{
+              borderTopWidth: 1,
+              borderTopColor: theme.colors.border,
+              backgroundColor: theme.colors.surface0,
+            }}
+          >
+            {visibleAgents.map((agent, idx) => {
+              const statusBadge = getAgentStatusBadge(agent);
+              const isLastRow = idx === visibleAgents.length - 1 && hiddenAgentCount === 0 && !isExpanded;
+              const agentSize = formatBytes(agent.jsonSizeBytes + agent.timelineEstimatedBytes);
+              const subMeta = [
+                agent.model ? `${agent.provider}/${agent.model}` : agent.provider,
+                t("rowsLabel", { count: agent.timelineRows }),
+                agentSize,
+                ...(agent.providerTotalBytes > 0
+                  ? [t("providerFilesLabel", { size: formatBytes(agent.providerTotalBytes) })]
+                  : []),
+              ].join(" · ");
 
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                  <PillBadge
-                    label={
-                      agent.isArchived
-                        ? t("badgeArchived")
-                        : agent.isRunning
-                          ? t("badgeRunning")
-                          : agent.status === "idle"
-                            ? t("badgeIdle")
-                            : t("badgeClosed")
-                    }
-                    tone={
-                      agent.isRunning ? "success" : agent.isArchived ? "warning" : "muted"
-                    }
-                    theme={theme}
-                  />
-                  <ActionButton
-                    label={t("previewBtn")}
-                    icon="Eye"
-                    compact
+              return (
+                <View
+                  key={agent.id}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    paddingHorizontal: layout.compact ? 14 : 16,
+                    paddingVertical: 9,
+                    gap: 10,
+                    borderBottomWidth: isLastRow ? 0 : 1,
+                    borderBottomColor: theme.colors.border,
+                  }}
+                >
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`${t("previewBtn")}: ${agent.title}`}
                     onPress={() => setPreviewAgent(agent)}
-                    theme={theme}
-                  />
-                  {!agent.isRunning ? (
-                    <ActionButton
-                      label={t("deleteBtn")}
-                      icon="Trash2"
-                      variant="danger"
-                      compact
-                      onPress={() => openConfirmFor([agent.id], [])}
+                    style={({ pressed }) => ({
+                      flex: 1,
+                      minWidth: 0,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 10,
+                      opacity: pressed ? 0.72 : 1,
+                    })}
+                  >
+                    <ProviderIcon provider={agent.provider} size={14} />
+                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                      <Text
+                        style={{
+                          color: theme.colors.foreground,
+                          fontSize: theme.fontSize?.sm ?? 13,
+                          fontWeight: "500",
+                        }}
+                        numberOfLines={1}
+                      >
+                        {agent.title}
+                      </Text>
+                      <Text
+                        style={{
+                          color: theme.colors.foregroundMuted,
+                          fontSize: Math.max(10, (theme.fontSize?.sm ?? 12) - 1),
+                        }}
+                        numberOfLines={1}
+                      >
+                        {subMeta}
+                      </Text>
+                    </View>
+                  </Pressable>
+
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                    <PillBadge
+                      label={statusBadge.label}
+                      tone={statusBadge.tone}
+                      dot={agent.isRunning || agent.isArchived}
                       theme={theme}
                     />
-                  ) : null}
+                    {!agent.isRunning ? (
+                      <IconButton
+                        icon="Trash2"
+                        label={t("deleteBtn")}
+                        tone="danger"
+                        onPress={() => openConfirmFor([agent.id], [])}
+                        theme={theme}
+                      />
+                    ) : null}
+                  </View>
                 </View>
-              </View>
-            ))
-          )}
-        </View>
+              );
+            })}
+
+            {ws.agents.length > INITIAL_SESSIONS_PER_WS ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => toggleWorkspaceExpanded(ws.workspaceId)}
+                style={({ pressed }) => ({
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 6,
+                  paddingVertical: 8,
+                  opacity: pressed ? 0.7 : 1,
+                })}
+              >
+                <Icon
+                  name={isExpanded ? "ChevronUp" : "ChevronDown"}
+                  size={13}
+                  color={theme.colors.foregroundMuted}
+                />
+                <Text
+                  style={{
+                    color: theme.colors.foregroundMuted,
+                    fontSize: theme.fontSize?.sm ?? 12,
+                    fontWeight: "500",
+                  }}
+                >
+                  {isExpanded
+                    ? t("collapseSessions")
+                    : t("showMoreSessions", { count: hiddenAgentCount })}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
       </View>
     );
   };
@@ -573,8 +679,16 @@ export function ArchiveVaultScreen({
 
   const { summary } = snapshot;
   const maxBucketBytes = Math.max(1, ...snapshot.diskBuckets.map((b) => b.sizeBytes));
+  const selectableVisibleAgents = filteredAgents.filter((a) => !a.isRunning);
+  const allVisibleSelected =
+    selectableVisibleAgents.length > 0 &&
+    selectableVisibleAgents.every((a) => selectedAgentIds.has(a.id));
   const selectedAgentList = snapshot.agents.filter((a) => selectedAgentIds.has(a.id));
   const selectedEstBytes = selectedAgentList.reduce(
+    (acc, a) => acc + a.jsonSizeBytes + a.timelineEstimatedBytes,
+    0,
+  );
+  const visibleTotalBytes = filteredAgents.reduce(
     (acc, a) => acc + a.jsonSizeBytes + a.timelineEstimatedBytes,
     0,
   );
@@ -582,705 +696,644 @@ export function ArchiveVaultScreen({
     (w) => w.cwd !== `${snapshot.paseoHome}-chat` && w.displayName !== ".paseo-chat",
   );
 
+  const showFilterStrip =
+    relevantProjects.length > 1 ||
+    selectedProjectId !== "all" ||
+    (activeTab === "agents" && (relevantProviders.length > 1 || selectedProvider !== "all"));
+
+  const visibleOrphans = showAllOrphans
+    ? snapshot.orphanFiles
+    : snapshot.orphanFiles.slice(0, INITIAL_ORPHAN_ROWS);
+  const hiddenOrphanCount = Math.max(0, snapshot.orphanFiles.length - visibleOrphans.length);
+  const allOrphansSelected =
+    snapshot.orphanFiles.length > 0 &&
+    snapshot.orphanFiles.every((f) => selectedOrphanPaths.has(f.path));
+
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
       <ScrollView
         style={{ flex: 1 }}
         contentContainerStyle={{
-          padding: layout.compact ? 14 : 22,
-          gap: 16,
+          paddingHorizontal: layout.compact ? 14 : 28,
+          paddingVertical: layout.compact ? 16 : 24,
         }}
       >
-        {/* Header */}
         <View
           style={{
-            flexDirection: layout.compact ? "column" : "row",
-            justifyContent: "space-between",
-            alignItems: layout.compact ? "flex-start" : "center",
-            gap: 10,
+            width: "100%",
+            maxWidth: 1000,
+            alignSelf: "center",
+            gap: 20,
           }}
         >
-          <View style={{ flex: 1, gap: 4 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <Icon name="Archive" size={20} color={theme.colors.accent} />
+          {/* Header */}
+          <View
+            style={{
+              flexDirection: "row",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: 12,
+            }}
+          >
+            <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <Icon name="Archive" size={18} color={theme.colors.accent} />
+                <Text
+                  style={{
+                    color: theme.colors.foreground,
+                    fontSize: theme.fontSize?.xl ?? 20,
+                    fontWeight: "700",
+                  }}
+                  numberOfLines={1}
+                >
+                  {t("pluginName")}
+                </Text>
+              </View>
               <Text
                 style={{
-                  color: theme.colors.foreground,
-                  fontSize: theme.fontSize?.xl ?? 20,
-                  fontWeight: "700",
+                  color: theme.colors.foregroundMuted,
+                  fontSize: theme.fontSize?.sm ?? 12,
                 }}
+                numberOfLines={1}
               >
-                {t("pluginName")}
+                {t("pluginSubtitle")}
               </Text>
             </View>
-            <Text
-              style={{
-                color: theme.colors.foregroundMuted,
-                fontSize: theme.fontSize?.sm ?? 12,
-              }}
-            >
-              {t("pluginSubtitle")}
-            </Text>
-          </View>
 
-          <View style={{ flexDirection: "row", gap: 8 }}>
             <ActionButton
               label={inventoryQuery.isFetching ? t("refreshing") : t("refresh")}
               icon="RefreshCw"
+              compact
               disabled={inventoryQuery.isFetching}
               onPress={() => void refreshInventory()}
               theme={theme}
             />
           </View>
-        </View>
 
-        {/* KPI Cards */}
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
-          <KpiCard
-            label={t("kpiEmpty")}
-            value={String(summary.emptyActiveWorkspaces)}
-            sublabel={
-              summary.quietActiveWorkspaces > 0
-                ? `${t("kpiEmptySub")} · +${summary.quietActiveWorkspaces} ${t("badgeQuiet")}`
-                : t("kpiEmptySub")
-            }
-            icon="FolderX"
-            tone={summary.emptyActiveWorkspaces > 0 ? "warning" : "success"}
-            active={activeTab === "empty"}
-            onPress={() => setActiveTab("empty")}
-            theme={theme}
-            compact={layout.compact}
-          />
-          <KpiCard
-            label={t("kpiArchivedAgents")}
-            value={String(summary.archivedAgents)}
-            sublabel={`${formatBytes(summary.archivedAgentsEstimatedBytes)} / ${summary.totalAgents} total`}
-            icon="MessageSquareOff"
-            tone={summary.archivedAgents > 0 ? "accent" : "muted"}
-            active={activeTab === "agents"}
-            onPress={() => {
-              setStatusFilter("archived");
-              setActiveTab("agents");
-            }}
-            theme={theme}
-            compact={layout.compact}
-          />
-          <KpiCard
-            label={t("kpiArchivedWs")}
-            value={String(summary.archivedWorkspaces)}
-            sublabel={`${summary.activeWorkspaces} active`}
-            icon="Archive"
-            tone="muted"
-            active={activeTab === "archived_workspaces"}
-            onPress={() => setActiveTab("archived_workspaces")}
-            theme={theme}
-            compact={layout.compact}
-          />
-          <KpiCard
-            label={t("kpiDisk")}
-            value={formatBytes(summary.totalPaseoDataBytes)}
-            sublabel={`DB ${formatBytes(summary.paseoDbBytes)} · ${summary.orphanFileCount} orphans`}
-            icon="HardDrive"
-            tone={summary.orphanFileCount > 0 ? "warning" : "muted"}
-            active={activeTab === "disk"}
-            onPress={() => setActiveTab("disk")}
-            theme={theme}
-            compact={layout.compact}
-          />
-        </View>
-
-        {/* Tabs */}
-        <View
-          style={{
-            flexDirection: "row",
-            flexWrap: "wrap",
-            gap: 8,
-            borderBottomWidth: 1,
-            borderBottomColor: theme.colors.border,
-            paddingBottom: 10,
-          }}
-        >
-          {(
-            [
-              {
-                id: "empty",
-                label: `${t("tabEmpty")} (${summary.emptyActiveWorkspaces + summary.quietActiveWorkspaces})`,
-              },
-              {
-                id: "agents",
-                label: `${t("tabAgents")} (${summary.archivedAgents}/${summary.totalAgents})`,
-              },
-              {
-                id: "archived_workspaces",
-                label: `${t("tabArchivedWorkspaces")} (${summary.archivedWorkspaces})`,
-              },
-              {
-                id: "disk",
-                label: `${t("tabDisk")} (${summary.orphanFileCount})`,
-              },
-            ] as const
-          ).map((tab) => (
-            <FilterChip
-              key={tab.id}
-              label={tab.label}
-              active={activeTab === tab.id}
-              onPress={() => setActiveTab(tab.id)}
+          {/* Unified 4-Tab Summary & Navigation Strip */}
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+            <NavSummaryCard
+              label={t("kpiEmpty")}
+              value={String(summary.emptyActiveWorkspaces + summary.quietActiveWorkspaces)}
+              sublabel={t("kpiEmptySub", {
+                empty: summary.emptyActiveWorkspaces,
+                quiet: summary.quietActiveWorkspaces,
+              })}
+              icon="FolderX"
+              tone={summary.emptyActiveWorkspaces > 0 ? "warning" : "muted"}
+              active={activeTab === "empty"}
+              onPress={() => setActiveTab("empty")}
               theme={theme}
+              compact={layout.compact}
             />
-          ))}
-        </View>
-
-        {/* Search & Project Filter (shown for non-disk tabs) */}
-        {activeTab !== "disk" ? (
-          <View style={{ gap: 10 }}>
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 8,
-                borderRadius: 8,
-                borderWidth: 1,
-                borderColor: theme.colors.border,
-                backgroundColor: theme.colors.surface1,
-                paddingHorizontal: 10,
-                paddingVertical: 6,
-              }}
-            >
-              <Icon name="Search" size={15} color={theme.colors.foregroundMuted} />
-              <TextInput
-                value={searchQuery}
-                onChangeText={setSearchQuery}
-                placeholder={t("searchPlaceholder")}
-                placeholderTextColor={theme.colors.foregroundMuted}
-                style={{
-                  flex: 1,
-                  color: theme.colors.foreground,
-                  fontSize: theme.fontSize?.base ?? 13,
-                  paddingVertical: 2,
-                }}
-              />
-              {searchQuery ? (
-                <Pressable onPress={() => setSearchQuery("")}>
-                  <Icon name="X" size={14} color={theme.colors.foregroundMuted} />
-                </Pressable>
-              ) : null}
-            </View>
-
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-              <FilterChip
-                label={t("allProjects")}
-                active={selectedProjectId === "all"}
-                onPress={() => setSelectedProjectId("all")}
-                theme={theme}
-              />
-              {snapshot.projects.map((p) => (
-                <FilterChip
-                  key={p.id}
-                  label={p.name}
-                  active={selectedProjectId === p.id}
-                  onPress={() => setSelectedProjectId(p.id)}
-                  theme={theme}
-                />
-              ))}
-            </View>
+            <NavSummaryCard
+              label={t("kpiArchivedAgents")}
+              value={String(summary.archivedAgents)}
+              sublabel={t("kpiArchivedAgentsSub", {
+                size: formatBytes(summary.archivedAgentsEstimatedBytes),
+                total: summary.totalAgents,
+              })}
+              icon="MessageSquareOff"
+              tone="accent"
+              active={activeTab === "agents"}
+              onPress={() => setActiveTab("agents")}
+              theme={theme}
+              compact={layout.compact}
+            />
+            <NavSummaryCard
+              label={t("kpiArchivedWs")}
+              value={String(summary.archivedWorkspaces)}
+              sublabel={t("kpiArchivedWsSub", { active: summary.activeWorkspaces })}
+              icon="Archive"
+              tone="muted"
+              active={activeTab === "archived_workspaces"}
+              onPress={() => setActiveTab("archived_workspaces")}
+              theme={theme}
+              compact={layout.compact}
+            />
+            <NavSummaryCard
+              label={t("kpiDisk")}
+              value={formatBytes(summary.totalPaseoDataBytes)}
+              sublabel={t("kpiDiskSub", {
+                db: formatBytes(summary.paseoDbBytes),
+                orphans: summary.orphanFileCount,
+              })}
+              icon="HardDrive"
+              tone={summary.orphanFileCount > 0 ? "warning" : "muted"}
+              active={activeTab === "disk"}
+              onPress={() => setActiveTab("disk")}
+              theme={theme}
+              compact={layout.compact}
+            />
           </View>
-        ) : null}
 
-        {/* TAB 1: EMPTY & QUIET WORKSPACES */}
-        {activeTab === "empty" ? (
-          <View style={{ gap: 14 }}>
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "space-between",
-                flexWrap: "wrap",
-                gap: 8,
-              }}
-            >
-              <Text
-                style={{
-                  color: theme.colors.foreground,
-                  fontSize: theme.fontSize?.base ?? 14,
-                  fontWeight: "700",
-                }}
-              >
-                {t("emptyWorkspacesSection")} ({emptyWorkspaces.length})
-              </Text>
-              {deletableEmptyWorkspaces.length > 0 ? (
-                <ActionButton
-                  label={`${t("cleanAllEmpty")} (${deletableEmptyWorkspaces.length})`}
-                  icon="Trash2"
-                  variant="danger"
-                  compact
-                  onPress={() => {
-                    const agentIds = deletableEmptyWorkspaces.flatMap((w) =>
-                      w.agents.filter((a) => !a.isRunning).map((a) => a.id),
-                    );
-                    const wsIds = deletableEmptyWorkspaces.map((w) => w.workspaceId);
-                    openConfirmFor(agentIds, wsIds);
-                  }}
-                  theme={theme}
-                />
-              ) : null}
-            </View>
-
-            {emptyWorkspaces.length === 0 && quietWorkspaces.length === 0 ? (
+          {/* Compact Search & Filter Toolbar (non-disk tabs) */}
+          {activeTab !== "disk" ? (
+            <View style={{ gap: 10 }}>
               <View
                 style={{
-                  padding: 28,
-                  borderRadius: 10,
-                  borderWidth: 1,
-                  borderColor: theme.colors.border,
-                  backgroundColor: theme.colors.surface1,
-                  alignItems: "center",
+                  flexDirection: layout.compact ? "column" : "row",
+                  alignItems: layout.compact ? "stretch" : "center",
                   gap: 8,
                 }}
               >
-                <Icon name="CheckCircle2" size={24} color={theme.colors.statusSuccess} />
-                <Text style={{ color: theme.colors.foregroundMuted }}>
-                  {t("noEmptyWorkspaces")}
-                </Text>
-              </View>
-            ) : null}
-
-            {emptyWorkspaces.map((ws) => renderWorkspaceCard(ws, "empty"))}
-
-            {quietWorkspaces.length > 0 ? (
-              <View style={{ gap: 10, paddingTop: 6 }}>
-                <Text
+                <View
                   style={{
-                    color: theme.colors.foreground,
-                    fontSize: theme.fontSize?.base ?? 14,
-                    fontWeight: "700",
+                    flex: 1,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 8,
+                    height: 36,
+                    borderRadius: 8,
+                    borderWidth: 1,
+                    borderColor: theme.colors.border,
+                    backgroundColor: theme.colors.surface1,
+                    paddingHorizontal: 10,
                   }}
                 >
-                  {t("quietWorkspacesSection")} ({quietWorkspaces.length})
-                </Text>
-                {quietWorkspaces.map((ws) => renderWorkspaceCard(ws, "quiet"))}
-              </View>
-            ) : null}
-          </View>
-        ) : null}
-
-        {/* TAB 2: AGENTS */}
-        {activeTab === "agents" ? (
-          <View style={{ gap: 12 }}>
-            {/* Status, Provider, Sort controls */}
-            <View
-              style={{
-                flexDirection: "row",
-                flexWrap: "wrap",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 8,
-              }}
-            >
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-                <FilterChip
-                  label={`${t("filterArchived")} (${summary.archivedAgents})`}
-                  active={statusFilter === "archived"}
-                  onPress={() => setStatusFilter("archived")}
-                  theme={theme}
-                />
-                <FilterChip
-                  label={t("filterClosed")}
-                  active={statusFilter === "closed"}
-                  onPress={() => setStatusFilter("closed")}
-                  theme={theme}
-                />
-                <FilterChip
-                  label={`${t("filterAll")} (${summary.totalAgents})`}
-                  active={statusFilter === "all"}
-                  onPress={() => setStatusFilter("all")}
-                  theme={theme}
-                />
-              </View>
-
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-                <FilterChip
-                  label={t("sortRecent")}
-                  active={sortBy === "recent"}
-                  onPress={() => setSortBy("recent")}
-                  theme={theme}
-                />
-                <FilterChip
-                  label={t("sortSize")}
-                  active={sortBy === "size"}
-                  onPress={() => setSortBy("size")}
-                  theme={theme}
-                />
-                <FilterChip
-                  label={t("sortRows")}
-                  active={sortBy === "rows"}
-                  onPress={() => setSortBy("rows")}
-                  theme={theme}
-                />
-              </View>
-            </View>
-
-            {/* Provider filter */}
-            {snapshot.providers.length > 1 ? (
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-                <FilterChip
-                  label={t("allProviders")}
-                  active={selectedProvider === "all"}
-                  onPress={() => setSelectedProvider("all")}
-                  theme={theme}
-                />
-                {snapshot.providers.map((prov) => (
-                  <FilterChip
-                    key={prov}
-                    label={prov}
-                    active={selectedProvider === prov}
-                    onPress={() => setSelectedProvider(prov)}
-                    theme={theme}
+                  <Icon name="Search" size={14} color={theme.colors.foregroundMuted} />
+                  <TextInput
+                    value={searchQuery}
+                    onChangeText={setSearchQuery}
+                    placeholder={t("searchPlaceholder")}
+                    placeholderTextColor={theme.colors.foregroundMuted}
+                    style={{
+                      flex: 1,
+                      color: theme.colors.foreground,
+                      fontSize: theme.fontSize?.sm ?? 13,
+                      paddingVertical: 0,
+                    }}
                   />
-                ))}
-              </View>
-            ) : null}
+                  {searchQuery ? (
+                    <Pressable onPress={() => setSearchQuery("")}>
+                      <Icon name="X" size={14} color={theme.colors.foregroundMuted} />
+                    </Pressable>
+                  ) : null}
+                </View>
 
-            {/* Batch selection bar */}
+                {activeTab === "agents" ? (
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      flexWrap: "wrap",
+                      alignItems: "center",
+                      gap: 8,
+                    }}
+                  >
+                    <SegmentedControl
+                      value={statusFilter}
+                      onChange={setStatusFilter}
+                      options={[
+                        { value: "archived", label: t("filterArchived") },
+                        { value: "closed", label: t("filterClosed") },
+                        { value: "all", label: t("filterAll") },
+                      ]}
+                      theme={theme}
+                    />
+                    <SegmentedControl
+                      value={sortBy}
+                      onChange={setSortBy}
+                      options={[
+                        { value: "recent", label: t("sortRecent") },
+                        { value: "size", label: t("sortSize") },
+                        { value: "rows", label: t("sortRows") },
+                      ]}
+                      theme={theme}
+                    />
+                  </View>
+                ) : null}
+              </View>
+
+              {/* Single Horizontal Scroll Filter Strip (only projects/providers with actual items) */}
+              {showFilterStrip ? (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ gap: 6, alignItems: "center", paddingVertical: 1 }}
+                >
+                  {relevantProjects.length > 1 || selectedProjectId !== "all" ? (
+                    <>
+                      <FilterChip
+                        label={t("allProjects")}
+                        active={selectedProjectId === "all"}
+                        onPress={() => setSelectedProjectId("all")}
+                        theme={theme}
+                      />
+                      {relevantProjects.map((p) => (
+                        <FilterChip
+                          key={p.id}
+                          label={p.name}
+                          count={p.count}
+                          active={selectedProjectId === p.id}
+                          onPress={() => setSelectedProjectId(p.id)}
+                          theme={theme}
+                        />
+                      ))}
+                    </>
+                  ) : null}
+
+                  {activeTab === "agents" &&
+                  (relevantProjects.length > 1 || selectedProjectId !== "all") &&
+                  (relevantProviders.length > 1 || selectedProvider !== "all") ? (
+                    <View
+                      style={{
+                        width: 1,
+                        height: 16,
+                        backgroundColor: theme.colors.border,
+                        marginHorizontal: 4,
+                      }}
+                    />
+                  ) : null}
+
+                  {activeTab === "agents" &&
+                  (relevantProviders.length > 1 || selectedProvider !== "all") ? (
+                    <>
+                      <FilterChip
+                        label={t("allProviders")}
+                        active={selectedProvider === "all"}
+                        onPress={() => setSelectedProvider("all")}
+                        theme={theme}
+                      />
+                      {relevantProviders.map((prov) => (
+                        <FilterChip
+                          key={prov.id}
+                          label={prov.id}
+                          count={prov.count}
+                          active={selectedProvider === prov.id}
+                          onPress={() => setSelectedProvider(prov.id)}
+                          theme={theme}
+                        />
+                      ))}
+                    </>
+                  ) : null}
+                </ScrollView>
+              ) : null}
+            </View>
+          ) : null}
+
+          {/* TAB 1: EMPTY & QUIET WORKSPACES */}
+          {activeTab === "empty" ? (
+            <View style={{ gap: 18 }}>
+              {emptyWorkspaces.length === 0 && quietWorkspaces.length === 0 ? (
+                <View
+                  style={{
+                    paddingVertical: 40,
+                    paddingHorizontal: 20,
+                    borderRadius: 12,
+                    borderWidth: 1,
+                    borderColor: theme.colors.border,
+                    backgroundColor: theme.colors.surface1,
+                    alignItems: "center",
+                    gap: 8,
+                  }}
+                >
+                  <Icon name="CheckCircle2" size={24} color={theme.colors.statusSuccess} />
+                  <Text
+                    style={{
+                      color: theme.colors.foregroundMuted,
+                      fontSize: theme.fontSize?.base ?? 14,
+                    }}
+                  >
+                    {t("noEmptyWorkspaces")}
+                  </Text>
+                </View>
+              ) : null}
+
+              {emptyWorkspaces.length > 0 ? (
+                <View style={{ gap: 10 }}>
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: theme.colors.foregroundMuted,
+                        fontSize: theme.fontSize?.sm ?? 12,
+                        fontWeight: "600",
+                      }}
+                    >
+                      {t("emptyWorkspacesSection")} · {emptyWorkspaces.length}
+                    </Text>
+                    {deletableEmptyWorkspaces.length > 0 ? (
+                      <ActionButton
+                        label={`${t("cleanAllEmpty")} (${deletableEmptyWorkspaces.length})`}
+                        icon="Trash2"
+                        variant="danger"
+                        compact
+                        onPress={() => {
+                          const agentIds = deletableEmptyWorkspaces.flatMap((w) =>
+                            w.agents.filter((a) => !a.isRunning).map((a) => a.id),
+                          );
+                          const wsIds = deletableEmptyWorkspaces.map((w) => w.workspaceId);
+                          openConfirmFor(agentIds, wsIds);
+                        }}
+                        theme={theme}
+                      />
+                    ) : null}
+                  </View>
+                  {emptyWorkspaces.map((ws) => renderWorkspaceCard(ws, "empty"))}
+                </View>
+              ) : null}
+
+              {quietWorkspaces.length > 0 ? (
+                <View style={{ gap: 10 }}>
+                  <Text
+                    style={{
+                      color: theme.colors.foregroundMuted,
+                      fontSize: theme.fontSize?.sm ?? 12,
+                      fontWeight: "600",
+                    }}
+                  >
+                    {t("quietWorkspacesSection")} · {quietWorkspaces.length}
+                  </Text>
+                  {quietWorkspaces.map((ws) => renderWorkspaceCard(ws, "quiet"))}
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+
+          {/* TAB 2: SESSIONS */}
+          {activeTab === "agents" ? (
             <View
               style={{
-                flexDirection: "row",
-                flexWrap: "wrap",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 8,
-                padding: 10,
-                borderRadius: 8,
+                borderRadius: 12,
                 borderWidth: 1,
                 borderColor:
                   selectedAgentIds.size > 0 ? theme.colors.accent : theme.colors.border,
                 backgroundColor: theme.colors.surface1,
+                overflow: "hidden",
               }}
             >
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                <ActionButton
-                  label={t("selectAllVisible")}
-                  compact
-                  onPress={() => {
-                    const next = new Set(selectedAgentIds);
-                    for (const a of filteredAgents) {
-                      if (!a.isRunning) next.add(a.id);
-                    }
-                    setSelectedAgentIds(next);
-                  }}
-                  theme={theme}
-                />
-                {selectedAgentIds.size > 0 ? (
-                  <ActionButton
-                    label={t("clearSelection")}
-                    variant="ghost"
-                    compact
-                    onPress={() => setSelectedAgentIds(new Set())}
+              {/* Unified List Header / Selection Bar */}
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  paddingHorizontal: 14,
+                  paddingVertical: 10,
+                  gap: 10,
+                  borderBottomWidth: filteredAgents.length > 0 ? 1 : 0,
+                  borderBottomColor: theme.colors.border,
+                  backgroundColor:
+                    selectedAgentIds.size > 0 ? theme.colors.surface2 : theme.colors.surface1,
+                }}
+              >
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                  <Checkbox
+                    checked={allVisibleSelected}
+                    disabled={selectableVisibleAgents.length === 0}
+                    onToggle={() => {
+                      if (allVisibleSelected) {
+                        const next = new Set(selectedAgentIds);
+                        for (const a of selectableVisibleAgents) next.delete(a.id);
+                        setSelectedAgentIds(next);
+                      } else {
+                        const next = new Set(selectedAgentIds);
+                        for (const a of selectableVisibleAgents) next.add(a.id);
+                        setSelectedAgentIds(next);
+                      }
+                    }}
                     theme={theme}
                   />
+                  <Text
+                    style={{
+                      color:
+                        selectedAgentIds.size > 0
+                          ? theme.colors.foreground
+                          : theme.colors.foregroundMuted,
+                      fontSize: theme.fontSize?.sm ?? 12,
+                      fontWeight: selectedAgentIds.size > 0 ? "600" : "500",
+                    }}
+                  >
+                    {selectedAgentIds.size > 0
+                      ? `${t("selectedCount", { count: selectedAgentIds.size })} · ~${formatBytes(selectedEstBytes)}`
+                      : `${t("sessionsCount", { count: filteredAgents.length })} · ~${formatBytes(visibleTotalBytes)}`}
+                  </Text>
+                </View>
+
+                {selectedAgentIds.size > 0 ? (
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <ActionButton
+                      label={t("clearSelection")}
+                      variant="ghost"
+                      compact
+                      onPress={() => setSelectedAgentIds(new Set())}
+                      theme={theme}
+                    />
+                    <ActionButton
+                      label={t("batchDeleteBtn")}
+                      icon="Trash2"
+                      variant="danger-solid"
+                      compact
+                      onPress={() => openConfirmFor(Array.from(selectedAgentIds), [])}
+                      theme={theme}
+                    />
+                  </View>
                 ) : null}
+              </View>
+
+              {/* Session Rows */}
+              {filteredAgents.length === 0 ? (
+                <View style={{ paddingVertical: 36, alignItems: "center" }}>
+                  <Text
+                    style={{
+                      color: theme.colors.foregroundMuted,
+                      fontSize: theme.fontSize?.sm ?? 13,
+                    }}
+                  >
+                    {t("noAgentsFound")}
+                  </Text>
+                </View>
+              ) : (
+                filteredAgents.map((agent, idx) => {
+                  const checked = selectedAgentIds.has(agent.id);
+                  const statusBadge = getAgentStatusBadge(agent);
+                  const isLast = idx === filteredAgents.length - 1;
+                  const meta = [
+                    ...(agent.projectName ? [agent.projectName] : []),
+                    ...(agent.workspaceName ? [agent.workspaceName] : []),
+                    t("rowsLabel", { count: agent.timelineRows }),
+                    formatBytes(agent.jsonSizeBytes + agent.timelineEstimatedBytes),
+                    ...(agent.providerTotalBytes > 0
+                      ? [t("providerFilesLabel", { size: formatBytes(agent.providerTotalBytes) })]
+                      : []),
+                    formatRelativeTime(agent.lastActivityAt, locale),
+                  ].join(" · ");
+
+                  return (
+                    <View
+                      key={agent.id}
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        paddingHorizontal: 14,
+                        paddingVertical: 11,
+                        gap: 10,
+                        borderBottomWidth: isLast ? 0 : 1,
+                        borderBottomColor: theme.colors.border,
+                        backgroundColor: checked ? theme.colors.surface2 : "transparent",
+                      }}
+                    >
+                      <Checkbox
+                        checked={checked}
+                        disabled={agent.isRunning}
+                        onToggle={() => toggleAgentSelection(agent.id)}
+                        theme={theme}
+                      />
+
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`${t("previewBtn")}: ${agent.title}`}
+                        onPress={() => setPreviewAgent(agent)}
+                        style={({ pressed }) => ({
+                          flex: 1,
+                          minWidth: 0,
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 10,
+                          opacity: pressed ? 0.72 : 1,
+                        })}
+                      >
+                        <ProviderIcon provider={agent.provider} size={15} />
+                        <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+                          <View
+                            style={{
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: 8,
+                            }}
+                          >
+                            <Text
+                              style={{
+                                color: theme.colors.foreground,
+                                fontSize: theme.fontSize?.base ?? 14,
+                                fontWeight: "500",
+                                flexShrink: 1,
+                              }}
+                              numberOfLines={1}
+                            >
+                              {agent.title}
+                            </Text>
+                            <PillBadge
+                              label={statusBadge.label}
+                              tone={statusBadge.tone}
+                              dot={agent.isRunning || agent.isArchived}
+                              theme={theme}
+                            />
+                          </View>
+                          <Text
+                            style={{
+                              color: theme.colors.foregroundMuted,
+                              fontSize: theme.fontSize?.sm ?? 12,
+                            }}
+                            numberOfLines={1}
+                          >
+                            {meta}
+                          </Text>
+                        </View>
+                      </Pressable>
+
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+                        {!agent.isArchived && !agent.isRunning ? (
+                          <IconButton
+                            icon="Archive"
+                            label={t("archiveBtn")}
+                            disabled={archiveAgentMutation.isPending}
+                            onPress={() => archiveAgentMutation.mutate(agent.id)}
+                            theme={theme}
+                          />
+                        ) : null}
+                        {!agent.isRunning ? (
+                          <IconButton
+                            icon="Trash2"
+                            label={t("deleteBtn")}
+                            tone="danger"
+                            onPress={() => openConfirmFor([agent.id], [])}
+                            theme={theme}
+                          />
+                        ) : null}
+                      </View>
+                    </View>
+                  );
+                })
+              )}
+            </View>
+          ) : null}
+
+          {/* TAB 3: ARCHIVED WORKSPACES */}
+          {activeTab === "archived_workspaces" ? (
+            <View style={{ gap: 12 }}>
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 8,
+                  paddingHorizontal: 14,
+                  paddingVertical: 10,
+                  borderRadius: 10,
+                  borderWidth: 1,
+                  borderColor: theme.colors.border,
+                  backgroundColor: theme.colors.surface1,
+                }}
+              >
+                <Icon name="Info" size={14} color={theme.colors.foregroundMuted} />
                 <Text
                   style={{
+                    flex: 1,
                     color: theme.colors.foregroundMuted,
                     fontSize: theme.fontSize?.sm ?? 12,
                   }}
                 >
-                  {t("selectedCount", { count: selectedAgentIds.size })}
-                  {selectedAgentIds.size > 0 ? ` · ~${formatBytes(selectedEstBytes)}` : ""}
+                  {t("archivedWsNotice")}
                 </Text>
               </View>
 
-              <ActionButton
-                label={t("batchDeleteBtn")}
-                icon="Trash2"
-                variant="danger"
-                compact
-                disabled={selectedAgentIds.size === 0}
-                onPress={() => openConfirmFor(Array.from(selectedAgentIds), [])}
-                theme={theme}
-              />
-            </View>
-
-            {/* Agent rows */}
-            {filteredAgents.length === 0 ? (
-              <View
-                style={{
-                  padding: 28,
-                  borderRadius: 10,
-                  borderWidth: 1,
-                  borderColor: theme.colors.border,
-                  backgroundColor: theme.colors.surface1,
-                  alignItems: "center",
-                }}
-              >
-                <Text style={{ color: theme.colors.foregroundMuted }}>{t("noAgentsFound")}</Text>
-              </View>
-            ) : (
-              filteredAgents.map((agent) => {
-                const checked = selectedAgentIds.has(agent.id);
-                return (
-                  <View
-                    key={agent.id}
+              {archivedWorkspaces.length === 0 ? (
+                <View
+                  style={{
+                    paddingVertical: 36,
+                    borderRadius: 12,
+                    borderWidth: 1,
+                    borderColor: theme.colors.border,
+                    backgroundColor: theme.colors.surface1,
+                    alignItems: "center",
+                  }}
+                >
+                  <Text
                     style={{
-                      flexDirection: layout.compact ? "column" : "row",
-                      alignItems: layout.compact ? "flex-start" : "center",
-                      justifyContent: "space-between",
-                      gap: 10,
-                      padding: 12,
-                      borderRadius: 10,
-                      borderWidth: 1,
-                      borderColor: checked ? theme.colors.accent : theme.colors.border,
-                      backgroundColor: theme.colors.surface1,
+                      color: theme.colors.foregroundMuted,
+                      fontSize: theme.fontSize?.sm ?? 13,
                     }}
                   >
-                    <View style={{ flex: 1, flexDirection: "row", alignItems: "flex-start", gap: 10 }}>
-                      <View style={{ paddingTop: 2 }}>
-                        <Checkbox
-                          checked={checked}
-                          disabled={agent.isRunning}
-                          onToggle={() => toggleAgentSelection(agent.id)}
-                          theme={theme}
-                        />
-                      </View>
-                      <View style={{ flex: 1, gap: 4 }}>
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                          <ProviderIcon provider={agent.provider} size={15} />
-                          {agent.projectName ? (
-                            <PillBadge label={agent.projectName} tone="accent" theme={theme} />
-                          ) : null}
-                          <PillBadge
-                            label={
-                              agent.isArchived
-                                ? t("badgeArchived")
-                                : agent.isRunning
-                                  ? t("badgeRunning")
-                                  : agent.status === "idle"
-                                    ? t("badgeIdle")
-                                    : t("badgeClosed")
-                            }
-                            tone={
-                              agent.isRunning ? "success" : agent.isArchived ? "warning" : "muted"
-                            }
-                            theme={theme}
-                          />
-                          <Text
-                            style={{
-                              color: theme.colors.foregroundMuted,
-                              fontSize: Math.max(10, (theme.fontSize?.sm ?? 12) - 1),
-                            }}
-                          >
-                            {agent.shortId} · {formatRelativeTime(agent.lastActivityAt, locale)}
-                          </Text>
-                        </View>
-                        <Text
-                          style={{
-                            color: theme.colors.foreground,
-                            fontSize: theme.fontSize?.base ?? 14,
-                            fontWeight: "600",
-                          }}
-                          numberOfLines={2}
-                        >
-                          {agent.title}
-                        </Text>
-                        <Text
-                          style={{
-                            color: theme.colors.foregroundMuted,
-                            fontSize: theme.fontSize?.sm ?? 12,
-                          }}
-                          numberOfLines={1}
-                        >
-                          {t("workspaceLabel")}: {agent.workspaceName ?? "—"}
-                          {agent.workspaceArchived ? ` (${t("badgeArchived")})` : ""} ·{" "}
-                          {t("rowsLabel", { count: agent.timelineRows })} ·{" "}
-                          {t("paseoSizeLabel", {
-                            size: formatBytes(agent.jsonSizeBytes + agent.timelineEstimatedBytes),
-                          })}
-                          {agent.providerTotalBytes > 0
-                            ? ` · ${t("providerFilesLabel", { size: formatBytes(agent.providerTotalBytes) })}`
-                            : ""}
-                        </Text>
-                      </View>
-                    </View>
-
-                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-                      <ActionButton
-                        label={t("previewBtn")}
-                        icon="Eye"
-                        compact
-                        onPress={() => setPreviewAgent(agent)}
-                        theme={theme}
-                      />
-                      {!agent.isArchived && !agent.isRunning ? (
-                        <ActionButton
-                          label={t("archiveBtn")}
-                          icon="Archive"
-                          compact
-                          disabled={archiveAgentMutation.isPending}
-                          onPress={() => archiveAgentMutation.mutate(agent.id)}
-                          theme={theme}
-                        />
-                      ) : null}
-                      {!agent.isRunning ? (
-                        <ActionButton
-                          label={t("deleteBtn")}
-                          icon="Trash2"
-                          variant="danger"
-                          compact
-                          onPress={() => openConfirmFor([agent.id], [])}
-                          theme={theme}
-                        />
-                      ) : null}
-                    </View>
-                  </View>
-                );
-              })
-            )}
-          </View>
-        ) : null}
-
-        {/* TAB 3: ARCHIVED WORKSPACES */}
-        {activeTab === "archived_workspaces" ? (
-          <View style={{ gap: 12 }}>
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "flex-start",
-                gap: 8,
-                padding: 12,
-                borderRadius: 8,
-                borderWidth: 1,
-                borderColor: theme.colors.border,
-                backgroundColor: theme.colors.surface1,
-              }}
-            >
-              <Icon name="Info" size={16} color={theme.colors.accent} />
-              <Text
-                style={{
-                  flex: 1,
-                  color: theme.colors.foregroundMuted,
-                  fontSize: theme.fontSize?.sm ?? 12,
-                }}
-              >
-                {t("archivedWsNotice")}
-              </Text>
+                    {t("noArchivedWorkspaces")}
+                  </Text>
+                </View>
+              ) : (
+                archivedWorkspaces.map((ws) => renderWorkspaceCard(ws, "archived"))
+              )}
             </View>
+          ) : null}
 
-            {archivedWorkspaces.length === 0 ? (
+          {/* TAB 4: DISK & ORPHANS */}
+          {activeTab === "disk" ? (
+            <View style={{ gap: 16 }}>
+              {/* SQLite Maintenance */}
               <View
                 style={{
-                  padding: 28,
-                  borderRadius: 10,
+                  padding: 16,
+                  borderRadius: 12,
                   borderWidth: 1,
                   borderColor: theme.colors.border,
                   backgroundColor: theme.colors.surface1,
-                  alignItems: "center",
-                }}
-              >
-                <Text style={{ color: theme.colors.foregroundMuted }}>
-                  {t("noArchivedWorkspaces")}
-                </Text>
-              </View>
-            ) : (
-              archivedWorkspaces.map((ws) => renderWorkspaceCard(ws, "archived"))
-            )}
-          </View>
-        ) : null}
-
-        {/* TAB 4: DISK & ORPHANS */}
-        {activeTab === "disk" ? (
-          <View style={{ gap: 16 }}>
-            {/* Disk breakdown */}
-            <View
-              style={{
-                padding: 14,
-                borderRadius: 10,
-                borderWidth: 1,
-                borderColor: theme.colors.border,
-                backgroundColor: theme.colors.surface1,
-                gap: 10,
-              }}
-            >
-              <Text
-                style={{
-                  color: theme.colors.foreground,
-                  fontSize: theme.fontSize?.base ?? 14,
-                  fontWeight: "700",
-                }}
-              >
-                {t("diskBreakdownTitle")} ({formatBytes(summary.totalPaseoDataBytes)})
-              </Text>
-              {snapshot.diskBuckets.map((bucket) => {
-                const ratio = Math.max(2, Math.round((bucket.sizeBytes / maxBucketBytes) * 100));
-                return (
-                  <View key={bucket.id} style={{ gap: 4 }}>
-                    <View
-                      style={{
-                        flexDirection: "row",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                      }}
-                    >
-                      <Text
-                        style={{
-                          color: theme.colors.foreground,
-                          fontSize: theme.fontSize?.sm ?? 12,
-                          fontWeight: "500",
-                        }}
-                      >
-                        {bucket.label} ({bucket.fileCount})
-                      </Text>
-                      <Text
-                        style={{
-                          color: theme.colors.foregroundMuted,
-                          fontSize: theme.fontSize?.sm ?? 12,
-                          fontWeight: "600",
-                        }}
-                      >
-                        {formatBytes(bucket.sizeBytes)}
-                      </Text>
-                    </View>
-                    <View
-                      style={{
-                        height: 6,
-                        borderRadius: 3,
-                        backgroundColor: theme.colors.surface2,
-                        overflow: "hidden",
-                      }}
-                    >
-                      <View
-                        style={{
-                          width: `${ratio}%`,
-                          height: "100%",
-                          backgroundColor:
-                            bucket.category === "database"
-                              ? theme.colors.accent
-                              : bucket.category === "attachments"
-                                ? theme.colors.statusWarning
-                                : theme.colors.foregroundMuted,
-                        }}
-                      />
-                    </View>
-                  </View>
-                );
-              })}
-            </View>
-
-            {/* SQLite Maintenance */}
-            <View
-              style={{
-                padding: 14,
-                borderRadius: 10,
-                borderWidth: 1,
-                borderColor: theme.colors.border,
-                backgroundColor: theme.colors.surface1,
-                gap: 10,
-              }}
-            >
-              <View
-                style={{
                   flexDirection: layout.compact ? "column" : "row",
                   justifyContent: "space-between",
                   alignItems: layout.compact ? "flex-start" : "center",
-                  gap: 10,
+                  gap: 12,
                 }}
               >
                 <View style={{ flex: 1, gap: 4 }}>
@@ -1288,7 +1341,7 @@ export function ArchiveVaultScreen({
                     style={{
                       color: theme.colors.foreground,
                       fontSize: theme.fontSize?.base ?? 14,
-                      fontWeight: "700",
+                      fontWeight: "600",
                     }}
                   >
                     {t("sqliteCardTitle")}
@@ -1305,11 +1358,11 @@ export function ArchiveVaultScreen({
                     style={{
                       color: theme.colors.foregroundMuted,
                       fontSize: theme.fontSize?.sm ?? 12,
+                      paddingTop: 2,
                     }}
                   >
-                    DB: {formatBytes(summary.paseoDbBytes)} · WAL:{" "}
-                    {formatBytes(summary.paseoDbWalBytes)} ·{" "}
-                    {t("orphanScopesLabel", { count: summary.orphanTimelineScopes })}
+                    DB {formatBytes(summary.paseoDbBytes)} · WAL {formatBytes(summary.paseoDbWalBytes)}{" "}
+                    · {t("orphanScopesLabel", { count: summary.orphanTimelineScopes })}
                   </Text>
                 </View>
 
@@ -1317,138 +1370,272 @@ export function ArchiveVaultScreen({
                   label={vacuumMutation.isPending ? t("vacuumRunning") : t("vacuumBtn")}
                   icon="Database"
                   variant="primary"
+                  compact
                   disabled={vacuumMutation.isPending || !snapshot.sqliteAvailable}
                   onPress={() => vacuumMutation.mutate()}
                   theme={theme}
                 />
               </View>
-            </View>
 
-            {/* Orphan Attachments & Artifacts */}
-            <View
-              style={{
-                padding: 14,
-                borderRadius: 10,
-                borderWidth: 1,
-                borderColor: theme.colors.border,
-                backgroundColor: theme.colors.surface1,
-                gap: 10,
-              }}
-            >
+              {/* Storage Breakdown */}
               <View
                 style={{
-                  flexDirection: layout.compact ? "column" : "row",
-                  justifyContent: "space-between",
-                  alignItems: layout.compact ? "flex-start" : "center",
-                  gap: 8,
+                  padding: 16,
+                  borderRadius: 12,
+                  borderWidth: 1,
+                  borderColor: theme.colors.border,
+                  backgroundColor: theme.colors.surface1,
+                  gap: 12,
                 }}
               >
-                <View style={{ flex: 1, gap: 4 }}>
+                <View
+                  style={{
+                    flexDirection: "row",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                  }}
+                >
                   <Text
                     style={{
                       color: theme.colors.foreground,
                       fontSize: theme.fontSize?.base ?? 14,
-                      fontWeight: "700",
+                      fontWeight: "600",
                     }}
                   >
-                    {t("orphanFilesTitle")} ({snapshot.orphanFiles.length} ·{" "}
-                    {formatBytes(summary.orphanFilesBytes)})
+                    {t("diskBreakdownTitle")}
                   </Text>
                   <Text
                     style={{
                       color: theme.colors.foregroundMuted,
                       fontSize: theme.fontSize?.sm ?? 12,
+                      fontWeight: "600",
                     }}
                   >
-                    {t("orphanFilesDesc")}
+                    {formatBytes(summary.totalPaseoDataBytes)}
                   </Text>
                 </View>
 
-                {snapshot.orphanFiles.length > 0 ? (
-                  <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
-                    <ActionButton
-                      label={t("selectAllVisible")}
-                      compact
-                      onPress={() =>
-                        setSelectedOrphanPaths(new Set(snapshot.orphanFiles.map((f) => f.path)))
-                      }
-                      theme={theme}
-                    />
-                    <ActionButton
-                      label={t("cleanSelectedOrphans", { count: selectedOrphanPaths.size })}
-                      icon="Trash2"
-                      variant="danger"
-                      compact
-                      disabled={selectedOrphanPaths.size === 0 || orphanCleanMutation.isPending}
-                      onPress={() =>
-                        orphanCleanMutation.mutate(Array.from(selectedOrphanPaths))
-                      }
-                      theme={theme}
-                    />
-                  </View>
-                ) : null}
-              </View>
-
-              {snapshot.orphanFiles.length === 0 ? (
-                <Text
-                  style={{
-                    color: theme.colors.foregroundMuted,
-                    fontSize: theme.fontSize?.sm ?? 12,
-                  }}
-                >
-                  {t("noOrphanFiles")}
-                </Text>
-              ) : (
-                <View style={{ gap: 6 }}>
-                  {snapshot.orphanFiles.slice(0, 60).map((file) => {
-                    const checked = selectedOrphanPaths.has(file.path);
+                <View style={{ gap: 10 }}>
+                  {snapshot.diskBuckets.map((bucket) => {
+                    const ratio = Math.max(2, Math.round((bucket.sizeBytes / maxBucketBytes) * 100));
                     return (
-                      <Pressable
-                        key={file.id}
-                        onPress={() => toggleOrphanSelection(file.path)}
-                        style={{
-                          flexDirection: "row",
-                          alignItems: "center",
-                          gap: 8,
-                          paddingHorizontal: 10,
-                          paddingVertical: 7,
-                          borderRadius: 8,
-                          backgroundColor: theme.colors.surface2,
-                        }}
-                      >
-                        <Checkbox
-                          checked={checked}
-                          onToggle={() => toggleOrphanSelection(file.path)}
-                          theme={theme}
-                        />
-                        <PillBadge label={file.bucket} tone="muted" theme={theme} />
-                        <Text
+                      <View key={bucket.id} style={{ gap: 5 }}>
+                        <View
                           style={{
-                            flex: 1,
-                            color: theme.colors.foreground,
-                            fontSize: theme.fontSize?.sm ?? 12,
-                          }}
-                          numberOfLines={1}
-                        >
-                          {file.name}
-                        </Text>
-                        <Text
-                          style={{
-                            color: theme.colors.foregroundMuted,
-                            fontSize: Math.max(10, (theme.fontSize?.sm ?? 12) - 1),
+                            flexDirection: "row",
+                            justifyContent: "space-between",
+                            alignItems: "center",
                           }}
                         >
-                          {formatRelativeTime(file.modifiedAt, locale)} ·{" "}
-                          {formatBytes(file.sizeBytes)}
-                        </Text>
-                      </Pressable>
+                          <Text
+                            style={{
+                              color: theme.colors.foreground,
+                              fontSize: theme.fontSize?.sm ?? 12,
+                            }}
+                          >
+                            {bucket.label}{" "}
+                            <Text style={{ color: theme.colors.foregroundMuted }}>
+                              ({bucket.fileCount})
+                            </Text>
+                          </Text>
+                          <Text
+                            style={{
+                              color: theme.colors.foregroundMuted,
+                              fontSize: theme.fontSize?.sm ?? 12,
+                              fontWeight: "500",
+                            }}
+                          >
+                            {formatBytes(bucket.sizeBytes)}
+                          </Text>
+                        </View>
+                        <View
+                          style={{
+                            height: 5,
+                            borderRadius: 3,
+                            backgroundColor: theme.colors.surface2,
+                            overflow: "hidden",
+                          }}
+                        >
+                          <View
+                            style={{
+                              width: `${ratio}%`,
+                              height: "100%",
+                              borderRadius: 3,
+                              backgroundColor:
+                                bucket.category === "database"
+                                  ? theme.colors.accent
+                                  : bucket.category === "attachments"
+                                    ? theme.colors.statusWarning
+                                    : theme.colors.foregroundMuted,
+                            }}
+                          />
+                        </View>
+                      </View>
                     );
                   })}
                 </View>
-              )}
+              </View>
+
+              {/* Orphan Files */}
+              <View
+                style={{
+                  borderRadius: 12,
+                  borderWidth: 1,
+                  borderColor: theme.colors.border,
+                  backgroundColor: theme.colors.surface1,
+                  overflow: "hidden",
+                }}
+              >
+                <View
+                  style={{
+                    flexDirection: layout.compact ? "column" : "row",
+                    justifyContent: "space-between",
+                    alignItems: layout.compact ? "flex-start" : "center",
+                    paddingHorizontal: 16,
+                    paddingVertical: 14,
+                    gap: 10,
+                    borderBottomWidth: snapshot.orphanFiles.length > 0 ? 1 : 0,
+                    borderBottomColor: theme.colors.border,
+                  }}
+                >
+                  <View style={{ flex: 1, gap: 3 }}>
+                    <Text
+                      style={{
+                        color: theme.colors.foreground,
+                        fontSize: theme.fontSize?.base ?? 14,
+                        fontWeight: "600",
+                      }}
+                    >
+                      {t("orphanFilesTitle")}{" "}
+                      <Text style={{ color: theme.colors.foregroundMuted, fontWeight: "400" }}>
+                        · {snapshot.orphanFiles.length} · {formatBytes(summary.orphanFilesBytes)}
+                      </Text>
+                    </Text>
+                    <Text
+                      style={{
+                        color: theme.colors.foregroundMuted,
+                        fontSize: theme.fontSize?.sm ?? 12,
+                      }}
+                    >
+                      {t("orphanFilesDesc")}
+                    </Text>
+                  </View>
+
+                  {snapshot.orphanFiles.length > 0 ? (
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                      <ActionButton
+                        label={allOrphansSelected ? t("clearSelection") : t("selectAllVisible")}
+                        variant="ghost"
+                        compact
+                        onPress={() => {
+                          if (allOrphansSelected) {
+                            setSelectedOrphanPaths(new Set());
+                          } else {
+                            setSelectedOrphanPaths(new Set(snapshot.orphanFiles.map((f) => f.path)));
+                          }
+                        }}
+                        theme={theme}
+                      />
+                      <ActionButton
+                        label={t("cleanSelectedOrphans", { count: selectedOrphanPaths.size })}
+                        icon="Trash2"
+                        variant={selectedOrphanPaths.size > 0 ? "danger-solid" : "danger"}
+                        compact
+                        disabled={selectedOrphanPaths.size === 0 || orphanCleanMutation.isPending}
+                        onPress={() => orphanCleanMutation.mutate(Array.from(selectedOrphanPaths))}
+                        theme={theme}
+                      />
+                    </View>
+                  ) : null}
+                </View>
+
+                {snapshot.orphanFiles.length === 0 ? (
+                  <View style={{ paddingHorizontal: 16, paddingBottom: 16 }}>
+                    <Text
+                      style={{
+                        color: theme.colors.foregroundMuted,
+                        fontSize: theme.fontSize?.sm ?? 12,
+                      }}
+                    >
+                      {t("noOrphanFiles")}
+                    </Text>
+                  </View>
+                ) : (
+                  <View>
+                    {visibleOrphans.map((file, idx) => {
+                      const checked = selectedOrphanPaths.has(file.path);
+                      const isLast = idx === visibleOrphans.length - 1 && hiddenOrphanCount === 0;
+                      return (
+                        <Pressable
+                          key={file.id}
+                          onPress={() => toggleOrphanSelection(file.path)}
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            gap: 10,
+                            paddingHorizontal: 16,
+                            paddingVertical: 9,
+                            borderBottomWidth: isLast ? 0 : 1,
+                            borderBottomColor: theme.colors.border,
+                            backgroundColor: checked ? theme.colors.surface2 : "transparent",
+                          }}
+                        >
+                          <Checkbox
+                            checked={checked}
+                            onToggle={() => toggleOrphanSelection(file.path)}
+                            theme={theme}
+                          />
+                          <Text
+                            style={{
+                              flex: 1,
+                              color: theme.colors.foreground,
+                              fontSize: theme.fontSize?.sm ?? 12,
+                            }}
+                            numberOfLines={1}
+                          >
+                            {file.name}
+                          </Text>
+                          <PillBadge label={file.bucket} tone="muted" theme={theme} />
+                          <Text
+                            style={{
+                              color: theme.colors.foregroundMuted,
+                              fontSize: Math.max(10, (theme.fontSize?.sm ?? 12) - 1),
+                            }}
+                          >
+                            {formatRelativeTime(file.modifiedAt, locale)} ·{" "}
+                            {formatBytes(file.sizeBytes)}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+
+                    {hiddenOrphanCount > 0 ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => setShowAllOrphans(true)}
+                        style={({ pressed }) => ({
+                          paddingVertical: 10,
+                          alignItems: "center",
+                          opacity: pressed ? 0.7 : 1,
+                        })}
+                      >
+                        <Text
+                          style={{
+                            color: theme.colors.accent,
+                            fontSize: theme.fontSize?.sm ?? 12,
+                            fontWeight: "500",
+                          }}
+                        >
+                          {t("showMoreOrphans", { count: hiddenOrphanCount })}
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                )}
+              </View>
             </View>
-          </View>
-        ) : null}
+          ) : null}
+        </View>
       </ScrollView>
 
       {/* Dry-Run Confirm Modal */}
