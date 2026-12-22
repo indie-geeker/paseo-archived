@@ -1,0 +1,15 @@
+{
+  "id": "paseo-archived",
+  "name": "Archive Vault",
+  "description": "Visual manager for empty workspaces, archived sessions, and Paseo disk cleanup.",
+  "translations": {
+    "zh-CN": {
+      "name": "会话归档管家",
+      "description": "可视化管理空壳工作区、已归档会话与 Paseo 磁盘残留，与原生归档形成互补。"
+    }
+  },
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.22.2"
+  }
+}
