@@ -1,7 +1,7 @@
 import { existsSync, type Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { PaseoApi } from "@getpaseo/client";
+import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type {
   AgentRecord,
   DiskBucket,
@@ -70,7 +70,9 @@ async function readJsonFile<T>(filePath: string, fallback: T): Promise<T> {
   }
 }
 
-async function fetchLiveAgentStatuses(paseo: PaseoApi): Promise<Map<string, string>> {
+async function fetchLiveAgentStatuses(
+  paseo: PluginHandlerContext["paseo"],
+): Promise<Map<string, string>> {
   const map = new Map<string, string>();
   try {
     const result = await paseo.agents.list({
@@ -249,7 +251,7 @@ async function scanOrphanFiles(
 }
 
 export async function scanVaultInventory(
-  paseo: PaseoApi,
+  paseo: PluginHandlerContext["paseo"],
   settings: VaultSettings,
   overrideHome?: string,
 ): Promise<InventorySnapshot> {

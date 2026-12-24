@@ -1,5 +1,4 @@
-import type { PaseoApi } from "@getpaseo/client";
-import type { PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import {
   archiveAgentRpc,
   cleanOrphanFilesRpc,
@@ -57,7 +56,10 @@ export default function contribute(server: PluginServerContext) {
     }
   });
 
-  const getSnapshot = async (paseo: PaseoApi, forceRefresh = false): Promise<InventorySnapshot> => {
+  const getSnapshot = async (
+    paseo: PluginHandlerContext["paseo"],
+    forceRefresh = false,
+  ): Promise<InventorySnapshot> => {
     const now = Date.now();
     if (!forceRefresh && cachedSnapshot && cachedSnapshot.expiresAt > now) {
       return cachedSnapshot.data;

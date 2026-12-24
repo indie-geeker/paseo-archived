@@ -1,6 +1,5 @@
 import path from "node:path";
-import type { PaseoApi } from "@getpaseo/client";
-import { execCommand } from "@getpaseo/plugin/server";
+import { execCommand, type PluginHandlerContext } from "@getpaseo/plugin/server";
 import type {
   DeletePreviewOutput,
   ExecuteCleanupOutput,
@@ -141,7 +140,7 @@ export function buildDeletePreview(
 export async function executeCleanupPlan(
   input: CleanupPlanInput,
   snapshot: InventorySnapshot,
-  paseo: PaseoApi,
+  paseo: PluginHandlerContext["paseo"],
 ): Promise<ExecuteCleanupOutput> {
   const preview = buildDeletePreview(input, snapshot);
   const paseoCli = resolvePaseoCli();
@@ -226,7 +225,7 @@ export async function executeCleanupPlan(
 
 export async function archiveSingleAgent(
   agentId: string,
-  paseo: PaseoApi,
+  paseo: PluginHandlerContext["paseo"],
 ): Promise<{ agentId: string; archivedAt: string }> {
   const res = await paseo.agents.ref(agentId).archive();
   return { agentId, archivedAt: res.archivedAt };
